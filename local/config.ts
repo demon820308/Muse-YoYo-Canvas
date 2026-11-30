@@ -7,12 +7,22 @@
 import { resolve } from "node:path";
 
 export const APP_ROOT = resolve(import.meta.dir, "..");
-export const DATA_DIR = resolve(
-  process.env.YOYO_LOCAL_ROOT ?? resolve(APP_ROOT, "data"),
-);
-export const DB_PATH = resolve(DATA_DIR, "app.db");
-export const BLOBS_DIR = resolve(DATA_DIR, "blobs");
-export const PROJECTS_DIR = resolve(DATA_DIR, "yoyo-canvas-projects");
+export function getDataDir(): string {
+  return resolve(process.env.YOYO_LOCAL_ROOT ?? resolve(APP_ROOT, "data"));
+}
+export function getDbPath(): string {
+  return resolve(getDataDir(), "app.db");
+}
+export function getBlobsDir(): string {
+  return resolve(getDataDir(), "blobs");
+}
+export function getProjectsDir(): string {
+  return resolve(getDataDir(), "yoyo-canvas-projects");
+}
+export const DATA_DIR = getDataDir();
+export const DB_PATH = getDbPath();
+export const BLOBS_DIR = getBlobsDir();
+export const PROJECTS_DIR = getProjectsDir();
 export const DRIZZLE_DIR = resolve(APP_ROOT, "drizzle");
 export const CLIENT_DIST = resolve(APP_ROOT, "client", "dist");
 export const PORT = Number(process.env.YOYO_LOCAL_PORT ?? 3737);

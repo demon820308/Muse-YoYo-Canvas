@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { atomicWriteFileSync } from "./atomic-write";
-import { DATA_DIR } from "./config";
+import { getDataDir } from "./config";
 
 export type GeminiWebConfig = {
   enabled: boolean;
@@ -41,9 +41,15 @@ export type GeminiWebStatus = {
   checkedAt: number;
 };
 
-const CONFIG_PATH = resolve(DATA_DIR, "gemini-web-config.json");
-const PROFILE_DIR = resolve(DATA_DIR, "gemini-web-profile");
-const DOWNLOAD_TMP_DIR = resolve(DATA_DIR, "gemini-web-downloads");
+function configPath(): string {
+  return resolve(getDataDir(), "gemini-web-config.json");
+}
+function profileDir(): string {
+  return resolve(getDataDir(), "gemini-web-profile");
+}
+function downloadTmpDir(): string {
+  return resolve(getDataDir(), "gemini-web-downloads");
+}
 const GEMINI_URL = "https://gemini.google.com/app";
 const LOGIN_URL =
   "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fapp";
@@ -144,8 +150,9 @@ export function resolveBrowserBin(
 
 export function loadGeminiWebConfig(): GeminiWebConfig {
   try {
-    if (existsSync(CONFIG_PATH)) {
-      const raw = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as Partial<GeminiWebConfig>;
+    const p = configPath();
+    if (existsSync(p)) {
+      const raw = JSON.parse(readFileSync(p, "utf8")) as Partial<GeminiWebConfig>;
       return { enabled: raw.enabled === true };
     }
   } catch {
@@ -155,15 +162,15 @@ export function loadGeminiWebConfig(): GeminiWebConfig {
 }
 
 export function saveGeminiWebConfig(next: GeminiWebConfig): GeminiWebConfig {
-  mkdirSync(DATA_DIR, { recursive: true });
-  atomicWriteFileSync(CONFIG_PATH, `${JSON.stringify(next, null, 2)}\n`);
+  atomicWriteFileSync(configPath(), `${JSON.stringify(next, null, 2)}\n`);
   return next;
 }
 
 function hasSavedProfileCookies(): boolean {
+  const dir = profileDir();
   return (
-    existsSync(join(PROFILE_DIR, "Default", "Cookies")) ||
-    existsSync(join(PROFILE_DIR, "Default", "Network", "Cookies"))
+    existsSync(join(dir, "Default", "Cookies")) ||
+    existsSync(join(dir, "Default", "Network", "Cookies"))
   );
 }
 
@@ -361,11 +368,12 @@ async function spawnCdpBrowser(opts: {
   startUrl: string;
   signal?: AbortSignal;
 }): Promise<LaunchedBrowser> {
-  mkdirSync(PROFILE_DIR, { recursive: true });
+  const prof = profileDir();
+  mkdirSync(prof, { recursive: true });
   const args = [
     ...(opts.headless ? ["--headless=new"] : []),
     "--remote-debugging-port=0",
-    `--user-data-dir=${PROFILE_DIR}`,
+    `--user-data-dir=${prof}`,
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-blink-features=AutomationControlled",
@@ -719,7 +727,7 @@ export async function generateImageWithGeminiWeb(opts: {
       startUrl: GEMINI_URL,
       signal: opts.signal,
     });
-    const runDlDir = resolve(DOWNLOAD_TMP_DIR, randomUUID());
+    const runDlDir = resolve(downloadTmpDir(), randomUUID());
     let browserCdp: CdpSession | null = null;
     let pageCdp: CdpSession | null = null;
 

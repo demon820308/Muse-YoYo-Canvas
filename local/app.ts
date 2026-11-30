@@ -8,25 +8,33 @@
 // 本模块只由 local/server.ts 在注入环境变量后动态导入。
 
 import { existsSync, statSync } from "node:fs";
-import { extname, resolve, sep } from "node:path";
+import { extname, isAbsolute, relative, resolve } from "node:path";
 import type { ActionDefinition, Ctx } from "@hatch/space-sdk";
 import { Actions } from "../server/src/actions";
 import { ensureBridgeJobsTable } from "../server/src/actions/bridge-jobs";
 import type { Db } from "../server/src/actions/contracts";
-import { readBlobBytes } from "./blobs";
+import { recoverOrphanedLocalTasks } from "../server/src/actions/queue-sweep";
+import { resolveBlobForHttp } from "./blobs";
 import { handleAgent } from "./agent";
-import { handleAgy } from "./agy";
+import { handleAgy, warmAgyDaemon } from "./agy";
 import { handleBridge } from "./bridge";
 import { handleBridgeAdmin } from "./bridge-admin";
 import { handleGeminiWeb } from "./gemini-web";
 import { CLIENT_DIST, HOST, PORT } from "./config";
 import { createCtx } from "./ctx";
 import { openDb } from "./db";
+import {
+  isAllowedLocalWrite,
+  safeDecodeURIComponent,
+  serveFileWithRange,
+} from "./http-guard";
 import { tunnelWizard } from "./tunnel";
 
 const { db } = openDb();
 await ensureBridgeJobsTable(db as unknown as Db);
+await recoverOrphanedLocalTasks(db as unknown as Db);
 const ctx: Ctx = createCtx(db);
+warmAgyDaemon();
 
 const actionByName = Actions as unknown as Record<
   string,
@@ -90,7 +98,8 @@ async function handleAction(req: Request): Promise<Response> {
 function serveStatic(pathname: string): Response {
   const rel = pathname === "/" ? "index.html" : pathname.slice(1);
   const full = resolve(CLIENT_DIST, rel);
-  if (full !== CLIENT_DIST && !full.startsWith(CLIENT_DIST + sep)) {
+  const relToDist = relative(CLIENT_DIST, full);
+  if (relToDist.startsWith("..") || isAbsolute(relToDist)) {
     return new Response("forbidden", { status: 403 });
   }
   const target = existsSync(full) && statSync(full).isFile()
@@ -125,6 +134,17 @@ const server = Bun.serve({
     if (url.pathname.startsWith("/bridge/")) {
       return handleBridge(req, url, { db, ctx });
     }
+    if (
+      req.method !== "GET" &&
+      req.method !== "HEAD" &&
+      req.method !== "OPTIONS" &&
+      !isAllowedLocalWrite(req, url, HOST)
+    ) {
+      return Response.json(
+        { error: "forbidden_cross_origin" },
+        { status: 403 },
+      );
+    }
     if (url.pathname.startsWith("/agent/")) {
       return handleAgent(req, url, { db: db as unknown as Db });
     }
@@ -144,19 +164,18 @@ const server = Bun.serve({
       return handleAction(req);
     }
     if (url.pathname.startsWith("/blobs/") && req.method === "GET") {
-      const key = url.pathname
+      const segments = url.pathname
         .slice("/blobs/".length)
         .split("/")
-        .map(decodeURIComponent)
-        .join("/");
-      const found = readBlobBytes(key);
+        .map(safeDecodeURIComponent);
+      if (segments.some((s) => s === null)) {
+        return new Response("invalid blob key encoding", { status: 400 });
+      }
+      const key = (segments as string[]).join("/");
+      const found = resolveBlobForHttp(key);
       if (!found) return new Response("blob not found", { status: 404 });
-      return new Response(found.bytes, {
-        headers: {
-          "content-type": found.contentType,
-          "content-length": String(found.bytes.byteLength),
-          "cache-control": "public, max-age=31536000, immutable",
-        },
+      return serveFileWithRange(req, found.path, found.contentType, {
+        "cache-control": "public, max-age=31536000, immutable",
       });
     }
     if (req.method === "GET") return serveStatic(url.pathname);

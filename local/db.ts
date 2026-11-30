@@ -7,13 +7,13 @@ import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as schema from "../server/src/schema";
-import { DATA_DIR, DB_PATH, DRIZZLE_DIR } from "./config";
+import { DRIZZLE_DIR, getDataDir, getDbPath } from "./config";
 
 export type LocalDb = BunSQLiteDatabase<typeof schema>;
 
 export function openDb(): { db: LocalDb; sqlite: Database } {
-  mkdirSync(DATA_DIR, { recursive: true });
-  const sqlite = new Database(DB_PATH, { create: true });
+  mkdirSync(getDataDir(), { recursive: true });
+  const sqlite = new Database(getDbPath(), { create: true });
   sqlite.exec("PRAGMA busy_timeout = 5000");
   sqlite.exec("PRAGMA journal_mode = WAL");
   sqlite.exec("PRAGMA foreign_keys = ON");

@@ -10,6 +10,7 @@ runtime/
 client/dist/
 dist/
 build/
+*.tsbuildinfo*
 
 # Logs & OS artifacts
 *.log

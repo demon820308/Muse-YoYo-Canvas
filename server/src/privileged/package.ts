@@ -7,7 +7,7 @@
 // with the only code that uses it.
 
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, extname, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, relative, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import {
   MAX_BYTES,
@@ -15,6 +15,11 @@ import {
   assertInProjectsRoot,
   readBlobObjectBytes,
 } from "./files";
+
+function isStrictSubpath(parent: string, child: string): boolean {
+  const rel = relative(resolve(parent), resolve(child));
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
 
 // ZIP (STORE write / STORE+DEFLATE read) — dependency-free, used only for
 // project packages. Media formats are already compressed, so STORE costs
@@ -147,7 +152,12 @@ function parseZip(bytes: Buffer): ZipEntryResult[] {
       if (comp.length !== compSize) throw new Error("truncated entry");
       let data: Buffer;
       if (method === 0) data = Buffer.from(comp);
-      else if (method === 8) data = inflateRawSync(comp);
+      else if (method === 8) {
+        const remainingBudget = 256 * 1024 * 1024 - (total - rawSize);
+        data = inflateRawSync(comp, {
+          maxOutputLength: Math.max(0, Math.min(MAX_BYTES, remainingBudget)),
+        });
+      }
       else throw new Error(`unsupported compression method ${method}`);
       if (data.length !== rawSize) throw new Error("size mismatch");
       if (crc32(data) !== expectedCrc) throw new Error("crc mismatch");
@@ -231,7 +241,7 @@ export const packageHandlers = {
   readPackageFile: async (args: { spaceDir: string; path: string }) => {
     const root = stagingRoot(args.spaceDir, "exports");
     const full = resolve(args.path);
-    if (!full.startsWith(root + sep) || extname(full).toLowerCase() !== ".zip") {
+    if (!isStrictSubpath(root, full) || extname(full).toLowerCase() !== ".zip") {
       throw new Error("readPackageFile: path must be a package ZIP in exports");
     }
     const info = await stat(full);
@@ -248,7 +258,7 @@ export const packageHandlers = {
       stagingRoot(args.spaceDir, "exports"),
       stagingRoot(args.spaceDir, "imports"),
     ];
-    if (!allowed.some((root) => full.startsWith(root + sep))) {
+    if (!allowed.some((root) => isStrictSubpath(root, full))) {
       throw new Error("deleteStagingFile: path outside staging trees");
     }
     await rm(full, { recursive: true, force: true });
@@ -260,7 +270,9 @@ export const packageHandlers = {
   }) => {
     const zipBytes = Buffer.from(args.dataBase64, "base64");
     if (zipBytes.byteLength > MAX_BYTES) {
-      throw new Error("extractProjectPackage: package exceeds 64MB cap");
+      throw new Error(
+        `extractProjectPackage: package exceeds ${Math.round(MAX_BYTES / (1024 * 1024))}MB cap`,
+      );
     }
     const stagingDir = resolve(
       stagingRoot(args.spaceDir, "imports"),
@@ -304,7 +316,7 @@ export const packageHandlers = {
         continue;
       }
       const dest = resolve(filesDir, entry.name);
-      if (!dest.startsWith(filesDir + sep)) {
+      if (!isStrictSubpath(filesDir, dest)) {
         throw new Error(`extractProjectPackage: unsafe entry ${entry.name}`);
       }
       await mkdir(dirname(dest), { recursive: true });

@@ -28,7 +28,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import type { Ctx } from "@hatch/space-sdk";
 import { Actions } from "../server/src/actions";
 import {
@@ -50,7 +50,8 @@ import {
   recordInactiveVisit,
   recordInvalidToken,
 } from "./bridge-profiles";
-import { PROJECTS_DIR } from "./config";
+import { getProjectsDir } from "./config";
+import { safeDecodeURIComponent } from "./http-guard";
 import { settleAgentBridgeTurn } from "./agent";
 import type { LocalDb } from "./db";
 
@@ -85,7 +86,7 @@ function isInsideDir(dir: string, target: string): boolean {
 }
 
 function virtualBridgeFilePath(projectId: string, absPath: string): string {
-  const base = (PROJECTS_DIR ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const base = getProjectsDir().replace(/\\/g, "/").replace(/\/+$/, "");
   return `${base}/_bridge/${projectId}/${basename(absPath)}`;
 }
 
@@ -97,7 +98,7 @@ function jobWire(job: BridgeJobRow) {
   } catch {
     payload = {};
   }
-  const projectsRoot = PROJECTS_DIR ?? "";
+  const projectsRoot = getProjectsDir();
   const pid = job.projectId ?? "";
   if (
     typeof payload.imageFilePath === "string" &&
@@ -170,7 +171,8 @@ export async function handleBridge(
   }
 
   if (req.method === "GET" && path.startsWith("/bridge/files/")) {
-    const rel = decodeURIComponent(path.slice("/bridge/files/".length));
+    const rel = safeDecodeURIComponent(path.slice("/bridge/files/".length));
+    if (rel === null) return json({ error: "invalid_file_path_encoding" }, 400);
     let full: string;
     const bridgeMatch = rel.match(/^_bridge\/([^/]+)\/(.+)$/);
     if (bridgeMatch) {
@@ -183,8 +185,9 @@ export async function handleBridge(
         return json({ error: "path_outside_project" }, 400);
       }
     } else {
-      full = resolve(PROJECTS_DIR, rel);
-      if (full !== PROJECTS_DIR && !full.startsWith(PROJECTS_DIR + sep)) {
+      const projectsRoot = getProjectsDir();
+      full = resolve(projectsRoot, rel);
+      if (!isInsideDir(projectsRoot, full)) {
         return json({ error: "path_outside_projects" }, 400);
       }
     }
@@ -337,7 +340,9 @@ async function handleResult(req: Request, deps: Deps, db: Db): Promise<Response>
   const project = await getProjectRow(db, node.projectId);
   if (!project) return json({ error: "project_not_found" }, 404);
   const rawName = req.headers.get("x-file-name") ?? `bridge-${jobId}.bin`;
-  const rawFileName = basename(decodeURIComponent(rawName));
+  const decodedName = safeDecodeURIComponent(rawName);
+  if (decodedName === null) return json({ error: "invalid_file_name_encoding" }, 400);
+  const rawFileName = basename(decodedName);
   if (!MEDIA_EXTS.has(extname(rawFileName).toLowerCase())) {
     return json({ error: "unsupported_media_extension" }, 400);
   }
@@ -345,12 +350,12 @@ async function handleResult(req: Request, deps: Deps, db: Db): Promise<Response>
   const fileName = rawFileName.startsWith(`${nodeTag}-`)
     ? rawFileName
     : `${nodeTag}-${jobId.slice(0, 8)}-${rawFileName}`;
-  const dir = resolve(project.workspaceDir);
+  const dir = resolve(expandHome(project.workspaceDir));
   await mkdir(dir, { recursive: true });
   const tmpPath = resolve(dir, `.bridge-${jobId}.part`);
   const finalPath = resolve(dir, fileName);
   const titleHeader = req.headers.get("x-title");
-  const title = titleHeader ? decodeURIComponent(titleHeader) : undefined;
+  const title = titleHeader ? (safeDecodeURIComponent(titleHeader) ?? titleHeader) : undefined;
 
   const expectedSha = parseExpectedSha256(req);
   if (expectedSha === "invalid") {

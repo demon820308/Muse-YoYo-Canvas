@@ -13,7 +13,8 @@ import {
   settleBridgeJob,
 } from "../server/src/actions/bridge-jobs";
 import type { Db } from "../server/src/actions/contracts";
-import { DATA_DIR } from "./config";
+import { atomicWriteFileSync } from "./atomic-write";
+import { getDataDir } from "./config";
 import { readBlobBytes } from "./blobs";
 import { effectiveProfiles } from "./bridge-profiles";
 import { getAgyStatus, loadAgyConfig, runAgyPrompt, streamAgyChat } from "./agy";
@@ -150,12 +151,15 @@ const AGENT_RESPONSE_JSON_SCHEMA = {
   required: ["reply", "operations"],
 };
 
-const CONFIG_PATH = resolve(DATA_DIR, "agent-config.json");
+function configPath(): string {
+  return resolve(getDataDir(), "agent-config.json");
+}
 
 function loadConfig(): StoredAgentConfig {
   try {
-    if (existsSync(CONFIG_PATH)) {
-      const raw = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as Partial<StoredAgentConfig>;
+    const p = configPath();
+    if (existsSync(p)) {
+      const raw = JSON.parse(readFileSync(p, "utf8")) as Partial<StoredAgentConfig>;
       const profiles = Array.isArray(raw.profiles)
         ? raw.profiles.filter(
             (p): p is AgentProfile =>
@@ -183,8 +187,7 @@ function loadConfig(): StoredAgentConfig {
 }
 
 function saveConfig(cfg: StoredAgentConfig): void {
-  mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
+  atomicWriteFileSync(configPath(), JSON.stringify(cfg, null, 2));
 }
 
 export function maskKey(key: string): string {
@@ -491,7 +494,7 @@ function materializeAgyVisionImages(
 ): { dir: string; files: { label: string; path: string }[] } | null {
   const images = loadVisionImages(refs);
   if (images.length === 0) return null;
-  const dir = resolve(DATA_DIR, "tmp-agy-vision");
+  const dir = resolve(getDataDir(), "tmp-agy-vision");
   mkdirSync(dir, { recursive: true });
   const files: { label: string; path: string }[] = [];
   for (let i = 0; i < images.length; i++) {
@@ -782,6 +785,21 @@ type MuseTurnState = {
 };
 
 const museTurns = new Map<string, MuseTurnState>();
+const MAX_MUSE_TURNS = 200;
+const MUSE_TURN_TTL_MS = 60 * 60 * 1000;
+
+function pruneMuseTurns(now = Date.now()): void {
+  for (const [id, turn] of museTurns) {
+    if (turn.status !== "pending" && now - turn.createdAt > MUSE_TURN_TTL_MS) {
+      museTurns.delete(id);
+    }
+  }
+  while (museTurns.size > MAX_MUSE_TURNS) {
+    const oldest = museTurns.keys().next().value;
+    if (!oldest) break;
+    museTurns.delete(oldest);
+  }
+}
 
 export function settleAgentBridgeTurn(
   turnId: string,
@@ -816,11 +834,13 @@ type StoredProjectHistory = {
   sessions: StoredAgentSession[];
 };
 
-const HISTORY_DIR = resolve(DATA_DIR, "agent-history");
+function historyDir(): string {
+  return resolve(getDataDir(), "agent-history");
+}
 
 function historyPathForProject(projectId: string): string {
   const safe = projectId.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 80) || "default";
-  return resolve(HISTORY_DIR, `${safe}.json`);
+  return resolve(historyDir(), `${safe}.json`);
 }
 
 function loadProjectHistory(projectId: string): StoredProjectHistory {
@@ -849,11 +869,9 @@ function loadProjectHistory(projectId: string): StoredProjectHistory {
 }
 
 function saveProjectHistory(projectId: string, history: StoredProjectHistory): void {
-  mkdirSync(HISTORY_DIR, { recursive: true });
-  writeFileSync(
+  atomicWriteFileSync(
     historyPathForProject(projectId),
     JSON.stringify(history, null, 2),
-    "utf8",
   );
 }
 
@@ -868,7 +886,9 @@ export type StoredAgentSkill = {
   updatedAt: number;
 };
 
-const SKILLS_PATH = resolve(DATA_DIR, "agent-skills.json");
+function skillsPath(): string {
+  return resolve(getDataDir(), "agent-skills.json");
+}
 
 function normalizeSlug(raw: string): string {
   return raw
@@ -881,8 +901,9 @@ function normalizeSlug(raw: string): string {
 
 function loadSkills(): StoredAgentSkill[] {
   try {
-    if (existsSync(SKILLS_PATH)) {
-      const raw = JSON.parse(readFileSync(SKILLS_PATH, "utf8")) as {
+    const p = skillsPath();
+    if (existsSync(p)) {
+      const raw = JSON.parse(readFileSync(p, "utf8")) as {
         skills?: unknown;
       };
       if (Array.isArray(raw.skills)) {
@@ -899,8 +920,7 @@ function loadSkills(): StoredAgentSkill[] {
 }
 
 function saveSkills(skills: StoredAgentSkill[]): void {
-  mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(SKILLS_PATH, JSON.stringify({ skills }, null, 2), "utf8");
+  atomicWriteFileSync(skillsPath(), JSON.stringify({ skills }, null, 2));
 }
 
 export function matchEnabledSkills(
@@ -1266,6 +1286,7 @@ export async function handleAgent(
           agentTurnId: turnId,
         },
       });
+      pruneMuseTurns();
       museTurns.set(turnId, {
         turnId,
         jobId: job.jobId,

@@ -11,3 +11,6 @@ saveTextLockfile = true
 [install.cache]
 dir = ".bun-cache"
 disable = false
+
+[test]
+preload = ["./local/__tests__/setup.ts"]

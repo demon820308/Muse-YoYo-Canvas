@@ -21,24 +21,31 @@ const execFileAsync = promisify(execFile);
 // YOYO_LOCAL_ROOT（缺省 <cwd>/data）。WORKSPACE_ROOT 取数据根的父目录
 // （即应用目录），使原「路径必须在 ~/workspace 下」的守卫在本地等价
 // 成立；PROJECTS_ROOT 落在数据根内的 yoyo-canvas-projects。
-const DATA_ROOT = resolve(
-  process.env.YOYO_LOCAL_ROOT ?? resolve(process.cwd(), "data"),
-);
-const WORKSPACE_ROOT = resolve(DATA_ROOT, "..");
-const PROJECTS_ROOT = resolve(DATA_ROOT, "yoyo-canvas-projects");
-const CUSTOM_DIRS_FILE = resolve(DATA_ROOT, "custom-project-dirs.json");
+function dataRoot(): string {
+  return resolve(process.env.YOYO_LOCAL_ROOT ?? resolve(process.cwd(), "data"));
+}
+function workspaceRoot(): string {
+  return resolve(dataRoot(), "..");
+}
+function projectsRoot(): string {
+  return resolve(dataRoot(), "yoyo-canvas-projects");
+}
+function customDirsFile(): string {
+  return resolve(dataRoot(), "custom-project-dirs.json");
+}
 
-let customDirsCache: Set<string> | null = null;
+let customDirsCache: { file: string; dirs: Set<string> } | null = null;
 
 function normalizeDirKey(dir: string): string {
   return normalizePathForCompare(resolve(dir));
 }
 
 function getCustomDirs(): Set<string> {
-  if (customDirsCache) return customDirsCache;
+  const file = customDirsFile();
+  if (customDirsCache && customDirsCache.file === file) return customDirsCache.dirs;
   const set = new Set<string>();
   try {
-    const raw = readFileSync(CUSTOM_DIRS_FILE, "utf8");
+    const raw = readFileSync(file, "utf8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
       for (const item of parsed) {
@@ -50,7 +57,7 @@ function getCustomDirs(): Set<string> {
   } catch {
     // No custom dirs registered yet.
   }
-  customDirsCache = set;
+  customDirsCache = { file, dirs: set };
   return set;
 }
 
@@ -60,11 +67,12 @@ async function registerCustomDir(dir: string): Promise<string> {
   const key = normalizeDirKey(full);
   if (!dirs.has(key)) {
     dirs.add(key);
-    await mkdir(DATA_ROOT, { recursive: true });
-    const tmp = `${CUSTOM_DIRS_FILE}.tmp-${process.pid}-${Date.now()}`;
+    const file = customDirsFile();
+    await mkdir(dataRoot(), { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
     try {
       await writeFile(tmp, JSON.stringify([...dirs], null, 2), "utf8");
-      await rename(tmp, CUSTOM_DIRS_FILE);
+      await rename(tmp, file);
     } catch (err) {
       await rm(tmp, { force: true });
       throw err;
@@ -81,7 +89,7 @@ function isUnderRoot(fullPath: string, root: string): boolean {
 }
 
 function isAllowedProjectPath(fullPath: string): boolean {
-  if (isUnderRoot(fullPath, PROJECTS_ROOT)) return true;
+  if (isUnderRoot(fullPath, projectsRoot())) return true;
   for (const dir of getCustomDirs()) {
     if (isUnderRoot(fullPath, dir)) return true;
   }
@@ -136,8 +144,9 @@ function projectDirPath(dirName: string, projectDir?: string): string {
   if (!safe || safe === "." || safe === "..") {
     throw new Error("invalid project dirName");
   }
-  const full = resolve(PROJECTS_ROOT, safe);
-  if (!full.startsWith(PROJECTS_ROOT + sep)) {
+  const root = projectsRoot();
+  const full = resolve(root, safe);
+  if (!isUnderRoot(full, root) || normalizeDirKey(full) === normalizeDirKey(root)) {
     throw new Error("project dir escapes yoyo-canvas-projects");
   }
   return full;
@@ -318,7 +327,7 @@ export const filesHandlers = {
   },
   readMediaFile: async (args: { path: string }) => {
     const full = resolve(args.path);
-    if (!isUnderRoot(full, WORKSPACE_ROOT) && !isAllowedProjectPath(full)) {
+    if (!isUnderRoot(full, workspaceRoot()) && !isAllowedProjectPath(full)) {
       throw new Error("readMediaFile: path must be under ~/workspace");
     }
     const ext = extname(full).toLowerCase();
@@ -330,7 +339,7 @@ export const filesHandlers = {
       throw new Error("readMediaFile: not a file");
     }
     if (info.size > MAX_BYTES) {
-      throw new Error("readMediaFile: file exceeds 64MB cap");
+      throw new Error(`readMediaFile: file exceeds ${Math.round(MAX_BYTES / (1024 * 1024))}MB cap`);
     }
     const bytes = await readFile(full);
     return {
@@ -356,7 +365,7 @@ export const filesHandlers = {
     }
     const bytes = Buffer.from(args.dataBase64, "base64");
     if (bytes.byteLength > MAX_BYTES) {
-      throw new Error("writeProjectFile: file exceeds 64MB cap");
+      throw new Error(`writeProjectFile: file exceeds ${Math.round(MAX_BYTES / (1024 * 1024))}MB cap`);
     }
     await mkdir(dir, { recursive: true });
     const full = resolve(dir, name);
@@ -410,13 +419,14 @@ export const filesHandlers = {
     fileName: string;
   }) => {
     const from = resolve(args.fromPath);
-    if (!from.startsWith(WORKSPACE_ROOT + sep)) {
+    const wsRoot = workspaceRoot();
+    if (!isUnderRoot(from, wsRoot) || normalizeDirKey(from) === normalizeDirKey(wsRoot)) {
       throw new Error("importMediaFile: source must be under ~/workspace");
     }
     const info = await stat(from);
     if (!info.isFile()) throw new Error("importMediaFile: source not a file");
     if (info.size > MAX_BYTES) {
-      throw new Error("importMediaFile: source exceeds 64MB cap");
+      throw new Error(`importMediaFile: source exceeds ${Math.round(MAX_BYTES / (1024 * 1024))}MB cap`);
     }
     const dir = projectDirPath(args.dirName, args.projectDir);
     const name = safeBase(args.fileName);

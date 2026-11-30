@@ -67,7 +67,13 @@ type Viewport = { x: number; y: number; zoom: number };
 
 export function App() {
   const queryClient = useQueryClient();
-  const [projectId, setProjectId] = useState<string | null>(null);
+  const [projectId, setProjectId] = useState<string | null>(() => {
+    const p = new URLSearchParams(window.location.search).get("project");
+    return p && p.trim() ? p.trim() : null;
+  });
+  const pendingFocusRef = useRef<string | null>(
+    new URLSearchParams(window.location.search).get("focus")?.trim() || null,
+  );
   const [nodes, setNodes] = useState<CanvasNode[]>([]);
   const [edges, setEdges] = useState<CanvasEdge[]>([]);
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
@@ -847,6 +853,42 @@ export function App() {
   useEffect(() => {
     recomputePanelTextFocus();
   }, [anyPanelOpen, recomputePanelTextFocus]);
+
+  // Deep-link focus & parent-host postMessage bridge (Director Studio integration)
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (!target || loadedProjectRef.current !== projectId) return;
+    if (!nodes.some((n) => n.id === target)) return;
+    pendingFocusRef.current = null;
+    requestAnimationFrame(() => focusNode(target));
+  }, [focusNode, loadedProjectRef, nodes, projectId]);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | { type?: string; projectId?: string; focusNodeId?: string }
+        | null;
+      if (!data || typeof data !== "object") return;
+      if (data.type === "yoyo:select") {
+        if (data.focusNodeId) {
+          pendingFocusRef.current = data.focusNodeId;
+        }
+        if (data.projectId && data.projectId !== projectIdRef.current) {
+          switchProject(data.projectId);
+        } else if (data.focusNodeId && nodesRef.current.some((n) => n.id === data.focusNodeId)) {
+          const nid = data.focusNodeId;
+          pendingFocusRef.current = null;
+          requestAnimationFrame(() => focusNode(nid));
+        } else if (data.projectId) {
+          void refreshGraphFromServer();
+        }
+      } else if (data.type === "yoyo:refresh") {
+        void refreshGraphFromServer();
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [focusNode, refreshGraphFromServer, switchProject]);
 
 
   return (

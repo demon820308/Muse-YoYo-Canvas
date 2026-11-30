@@ -18,7 +18,7 @@ import {
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { atomicWriteFileSync } from "./atomic-write";
-import { DATA_DIR, PROJECTS_DIR } from "./config";
+import { getDataDir, getProjectsDir } from "./config";
 import { getGeminiWebStatus } from "./gemini-web";
 
 export type AgyEngine = "muse" | "agy" | "gemini-web";
@@ -66,7 +66,9 @@ export type AgyStatus = {
   checkedAt: number;
 };
 
-const CONFIG_PATH = resolve(DATA_DIR, "agy-config.json");
+function configPath(): string {
+  return resolve(getDataDir(), "agy-config.json");
+}
 const PREFERRED_DEFAULT_MODELS = [
   "gemini-3.8-flash-medium",
   "gemini-3.8-flash-low",
@@ -154,8 +156,9 @@ export function mapAspectRatioForAgy(ratio: string | null | undefined): string {
 
 export function loadAgyConfig(): AgyConfig {
   try {
-    if (existsSync(CONFIG_PATH)) {
-      const raw = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as Partial<AgyConfig>;
+    const p = configPath();
+    if (existsSync(p)) {
+      const raw = JSON.parse(readFileSync(p, "utf8")) as Partial<AgyConfig>;
       const nodeEngines: Record<string, AgyEngine> = {};
       if (raw.nodeEngines && typeof raw.nodeEngines === "object") {
         for (const [k, v] of Object.entries(raw.nodeEngines)) {
@@ -175,8 +178,8 @@ export function loadAgyConfig(): AgyConfig {
 }
 
 export function saveAgyConfig(next: AgyConfig): AgyConfig {
-  mkdirSync(DATA_DIR, { recursive: true });
-  atomicWriteFileSync(CONFIG_PATH, `${JSON.stringify(next, null, 2)}\n`);
+  atomicWriteFileSync(configPath(), `${JSON.stringify(next, null, 2)}\n`);
+  syncAgyDaemon(next);
   return next;
 }
 
@@ -490,8 +493,10 @@ export function startAgyInstallJob(): AgyDeployJob {
       }
 
       setStep("trust", "running", "写入工作区信任列表…");
-      ensureAgyTrustedWorkspaces([DATA_DIR, PROJECTS_DIR]);
-      append(`已将 ${DATA_DIR} 与 ${PROJECTS_DIR} 加入 ~/.gemini/antigravity-cli/settings.json 信任目录。\n`);
+      const dataDir = getDataDir();
+      const projectsDir = getProjectsDir();
+      ensureAgyTrustedWorkspaces([dataDir, projectsDir]);
+      append(`已将 ${dataDir} 与 ${projectsDir} 加入 ~/.gemini/antigravity-cli/settings.json 信任目录。\n`);
       setStep("trust", "done", "已配置工作区信任");
 
       setStep("auth", "running", "正在探测 agy 登录状态与模型…");
@@ -559,7 +564,7 @@ export async function launchAgyLogin(): Promise<{
       message: `检测到本地已有登录态，已启用模型 ${chosenModel}`,
     };
   }
-  ensureAgyTrustedWorkspaces([DATA_DIR, PROJECTS_DIR]);
+  ensureAgyTrustedWorkspaces([getDataDir(), getProjectsDir()]);
   if (process.platform === "win32") {
     const child = spawn(
       "cmd.exe",
@@ -594,6 +599,215 @@ export type AgyEnvelope = {
   duration_seconds?: number;
 };
 
+const AGY_DAEMON_MAX_TURNS = 20;
+
+type AgyDaemonSlot = {
+  key: string;
+  child: ChildProcess;
+  turns: number;
+  alive: boolean;
+  buffer: string;
+  onLine: ((line: string) => void) | null;
+  onClose: ((errMsg: string) => void) | null;
+};
+
+let activeDaemon: AgyDaemonSlot | null = null;
+let daemonQueue: Promise<unknown> = Promise.resolve();
+let exitHookRegistered = false;
+
+function buildDaemonKey(model: string, addDirs: string[]): string {
+  const sorted = [...addDirs].sort();
+  return `${model}\0${sorted.join("\0")}`;
+}
+
+function stopAgyDaemon(): void {
+  if (!activeDaemon) return;
+  const slot = activeDaemon;
+  activeDaemon = null;
+  slot.alive = false;
+  try {
+    slot.child.kill();
+  } catch {
+    // ignore
+  }
+}
+
+function spawnAgyDaemon(bin: string, model: string, addDirs: string[]): AgyDaemonSlot {
+  if (!exitHookRegistered) {
+    exitHookRegistered = true;
+    process.once("exit", stopAgyDaemon);
+  }
+  const args = [
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--disable-slash-commands",
+    "--dangerously-skip-permissions",
+    "-p=",
+  ];
+  if (model) args.push("--model", model);
+  for (const dir of addDirs) {
+    args.push("--add-dir", dir);
+  }
+  const child = spawn(bin, args, {
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const slot: AgyDaemonSlot = {
+    key: buildDaemonKey(model, addDirs),
+    child,
+    turns: 0,
+    alive: true,
+    buffer: "",
+    onLine: null,
+    onClose: null,
+  };
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    slot.buffer += chunk;
+    let idx: number;
+    while ((idx = slot.buffer.indexOf("\n")) >= 0) {
+      const line = slot.buffer.slice(0, idx).trim();
+      slot.buffer = slot.buffer.slice(idx + 1);
+      if (line && slot.onLine) {
+        slot.onLine(line);
+      }
+    }
+  });
+  const handleExit = (msg: string) => {
+    slot.alive = false;
+    if (activeDaemon === slot) activeDaemon = null;
+    slot.onClose?.(msg);
+  };
+  child.once("error", (err) => handleExit(err.message));
+  child.once("close", (code) => handleExit(`agy 常驻进程已意外退出（退出码 ${code ?? "未知"}）`));
+  return slot;
+}
+
+export function syncAgyDaemon(cfg = loadAgyConfig()): void {
+  if (!cfg.enabled) {
+    stopAgyDaemon();
+    return;
+  }
+  const bin = resolveAgyBin();
+  if (!bin) {
+    stopAgyDaemon();
+    return;
+  }
+  const model = cfg.model.trim();
+  const key = buildDaemonKey(model, []);
+  if (activeDaemon && activeDaemon.alive && activeDaemon.key === key && activeDaemon.turns < AGY_DAEMON_MAX_TURNS) {
+    return;
+  }
+  stopAgyDaemon();
+  activeDaemon = spawnAgyDaemon(bin, model, []);
+}
+
+export function warmAgyDaemon(): void {
+  syncAgyDaemon(loadAgyConfig());
+}
+
+async function sendToAgyDaemon(
+  bin: string,
+  model: string,
+  addDirs: string[],
+  prompt: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<AgyEnvelope> {
+  const key = buildDaemonKey(model, addDirs);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (signal?.aborted) {
+      throw new DOMException("已手动停止", "AbortError");
+    }
+    const reusable =
+      activeDaemon &&
+      activeDaemon.alive &&
+      activeDaemon.key === key &&
+      activeDaemon.turns < AGY_DAEMON_MAX_TURNS;
+    if (!reusable) {
+      stopAgyDaemon();
+      activeDaemon = spawnAgyDaemon(bin, model, addDirs);
+    }
+    const slot = activeDaemon!;
+    try {
+      const env = await new Promise<AgyEnvelope>((resolvePromise, rejectPromise) => {
+        let settled = false;
+        const cleanup = () => {
+          clearTimeout(timer);
+          slot.onLine = null;
+          slot.onClose = null;
+          signal?.removeEventListener("abort", onAbort);
+        };
+        const fail = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          rejectPromise(err);
+        };
+        const onAbort = () => {
+          stopAgyDaemon();
+          fail(new DOMException("已手动停止", "AbortError"));
+        };
+        const timer = setTimeout(() => {
+          stopAgyDaemon();
+          fail(new Error(`agy CLI 执行超时（>${Math.round(timeoutMs / 1000)}s）`));
+        }, timeoutMs);
+        signal?.addEventListener("abort", onAbort, { once: true });
+
+        slot.onClose = (msg) => {
+          if (activeDaemon === slot) activeDaemon = null;
+          fail(new Error(msg));
+        };
+        slot.onLine = (line) => {
+          try {
+            const parsed = JSON.parse(line) as { event?: string; result?: AgyEnvelope };
+            if (parsed.event === "result" && parsed.result) {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              slot.turns += 1;
+              resolvePromise(parsed.result);
+            }
+          } catch {
+            // ignore non-json line
+          }
+        };
+
+        const payload = JSON.stringify({
+          event: "user",
+          message: { role: "user", content: prompt },
+        });
+        slot.child.stdin?.write(`${payload}\n`, (err) => {
+          if (err) {
+            stopAgyDaemon();
+            fail(new Error(`写入 agy 常驻进程失败: ${err.message}`));
+          }
+        });
+      });
+      return env;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt === 0 && msg.includes("意外退出")) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("agy 常驻进程重试失败");
+}
+
+function runSerializedDaemon<T>(fn: () => Promise<T>): Promise<T> {
+  const next = daemonQueue.then(fn, fn);
+  daemonQueue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
 export async function runAgyPrompt(opts: {
   prompt: string;
   model?: string;
@@ -612,65 +826,91 @@ export async function runAgyPrompt(opts: {
   }
   const cfg = loadAgyConfig();
   const model = (opts.model || cfg.model).trim();
-  const args = [
-    "-p",
-    opts.prompt,
-    "--output-format",
-    "json",
-    "--disable-slash-commands",
-    "--dangerously-skip-permissions",
-  ];
-  if (model) args.push("--model", model);
-  const timeoutSecs = Math.max(15, Math.round((opts.timeoutMs ?? 120_000) / 1000));
-  args.push("--print-timeout", `${timeoutSecs}s`);
-  if (opts.jsonSchema) {
-    args.push("--json-schema", JSON.stringify(opts.jsonSchema));
-  }
   const seenDirs = new Set<string>();
+  const resolvedDirs: string[] = [];
   for (const dir of opts.addDirs ?? []) {
     const abs = resolve(dir);
     if (!seenDirs.has(abs) && existsSync(abs)) {
       seenDirs.add(abs);
-      args.push("--add-dir", abs);
+      resolvedDirs.push(abs);
     }
   }
 
-  const run = await execCmd(bin, args, {
-    timeoutMs: (opts.timeoutMs ?? 120_000) + 10_000,
-    signal: opts.signal,
-  });
-  if (opts.signal?.aborted) {
-    throw new DOMException("已手动停止", "AbortError");
-  }
-  const stdoutTrimmed = run.out.trim();
   let envelope: AgyEnvelope | null = null;
-  if (stdoutTrimmed) {
+  let runErr = "";
+  let runCode: number | null = null;
+  let stdoutTrimmed = "";
+
+  if (!opts.jsonSchema) {
+    const timeoutMs = (opts.timeoutMs ?? 120_000) + 10_000;
     try {
-      envelope = JSON.parse(stdoutTrimmed) as AgyEnvelope;
-    } catch {
-      const lines = stdoutTrimmed.split(/\r?\n/).reverse();
-      for (const line of lines) {
-        try {
-          envelope = JSON.parse(line) as AgyEnvelope;
-          break;
-        } catch {
-          // continue
+      envelope = await runSerializedDaemon(() =>
+        sendToAgyDaemon(bin, model, resolvedDirs, opts.prompt, timeoutMs, opts.signal),
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/authentication required/i.test(msg)) {
+        invalidateAgyStatusCache();
+        throw new Error("agy CLI 未登录或登录已过期，请重新在顶部「AGY 引擎」一键登录");
+      }
+      throw err;
+    }
+  } else {
+    const args = [
+      "-p",
+      opts.prompt,
+      "--output-format",
+      "json",
+      "--disable-slash-commands",
+      "--dangerously-skip-permissions",
+    ];
+    if (model) args.push("--model", model);
+    const timeoutSecs = Math.max(15, Math.round((opts.timeoutMs ?? 120_000) / 1000));
+    args.push("--print-timeout", `${timeoutSecs}s`);
+    args.push("--json-schema", JSON.stringify(opts.jsonSchema));
+    for (const abs of resolvedDirs) {
+      args.push("--add-dir", abs);
+    }
+
+    const run = await execCmd(bin, args, {
+      timeoutMs: (opts.timeoutMs ?? 120_000) + 10_000,
+      signal: opts.signal,
+    });
+    if (opts.signal?.aborted) {
+      throw new DOMException("已手动停止", "AbortError");
+    }
+    runErr = run.err;
+    runCode = run.code;
+    stdoutTrimmed = run.out.trim();
+    if (stdoutTrimmed) {
+      try {
+        envelope = JSON.parse(stdoutTrimmed) as AgyEnvelope;
+      } catch {
+        const lines = stdoutTrimmed.split(/\r?\n/).reverse();
+        for (const line of lines) {
+          try {
+            envelope = JSON.parse(line) as AgyEnvelope;
+            break;
+          } catch {
+            // continue
+          }
         }
       }
     }
-  }
-  if (!envelope) {
-    const errDetail = (run.err || stdoutTrimmed).trim().slice(0, 300);
-    if (/authentication required/i.test(errDetail)) {
-      invalidateAgyStatusCache();
-      throw new Error("agy CLI 未登录或登录已过期，请重新在顶部「AGY 引擎」一键登录");
+    if (!envelope) {
+      const errDetail = (runErr || stdoutTrimmed).trim().slice(0, 300);
+      if (/authentication required/i.test(errDetail)) {
+        invalidateAgyStatusCache();
+        throw new Error("agy CLI 未登录或登录已过期，请重新在顶部「AGY 引擎」一键登录");
+      }
+      throw new Error(
+        errDetail || `agy CLI 执行失败（退出码 ${runCode ?? "未知"}）`,
+      );
     }
-    throw new Error(
-      errDetail || `agy CLI 执行失败（退出码 ${run.code ?? "未知"}）`,
-    );
   }
   if (envelope.status !== "SUCCESS") {
-    const errMsg = envelope.error || run.err.trim() || `状态：${envelope.status ?? "ERROR"}`;
+    const errMsg = envelope.error || runErr.trim() || `状态：${envelope.status ?? "ERROR"}`;
     if (/authentication required/i.test(errMsg)) {
       invalidateAgyStatusCache();
       throw new Error("agy CLI 未登录或登录已过期，请重新在顶部「AGY 引擎」一键登录");
@@ -1070,6 +1310,12 @@ export async function handleAgy(req: Request, url: URL): Promise<Response> {
       );
     }
     if (body.engine === "agy") {
+      if (!loadAgyConfig().enabled) {
+        return Response.json(
+          { error: "AGY CLI 尚未部署、登录或启用，暂不可选择" },
+          { status: 400 },
+        );
+      }
       const status = await getAgyStatus(false);
       if (!status.ready) {
         return Response.json(

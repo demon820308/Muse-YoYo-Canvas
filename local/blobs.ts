@@ -21,7 +21,7 @@ import type {
   BlobPutOptions,
 } from "@hatch/space-sdk";
 import { atomicWriteFileSync } from "./atomic-write";
-import { BLOBS_DIR } from "./config";
+import { getBlobsDir } from "./config";
 
 type BlobMeta = {
   key: string;
@@ -45,7 +45,7 @@ function objectIdFor(key: string): string {
 
 function objectPath(key: string): string {
   const id = objectIdFor(key);
-  return resolve(BLOBS_DIR, "objects", id.slice(0, 2), id);
+  return resolve(getBlobsDir(), "objects", id.slice(0, 2), id);
 }
 
 function metaPath(key: string): string {
@@ -112,7 +112,7 @@ export function createBlobClient(): BlobClient {
     },
     async list(prefix?: string) {
       const out: BlobMetadata[] = [];
-      const objectsRoot = join(BLOBS_DIR, "objects");
+      const objectsRoot = join(getBlobsDir(), "objects");
       let shards: string[] = [];
       try {
         shards = readdirSync(objectsRoot);
@@ -143,16 +143,29 @@ export function createBlobClient(): BlobClient {
   };
 }
 
-/** HTTP 路由用：按 key 读出字节与类型（不存在返回 null）。 */
-export function readBlobBytes(
+/** HTTP 路由用：按 key 解析磁盘路径与类型（不读入内存，供流式/Range 响应）。 */
+export function resolveBlobForHttp(
   key: string,
-): { bytes: Buffer; contentType: string } | null {
+): { path: string; contentType: string } | null {
   const meta = readMeta(key);
   if (!meta) return null;
   try {
     const path = objectPath(key);
     if (!statSync(path).isFile()) return null;
-    return { bytes: readFileSync(path), contentType: meta.contentType };
+    return { path, contentType: meta.contentType };
+  } catch {
+    return null;
+  }
+}
+
+/** 内部调用用（如 Agent 视觉输入）：按 key 读出字节与类型（不存在返回 null）。 */
+export function readBlobBytes(
+  key: string,
+): { bytes: Buffer; contentType: string } | null {
+  const found = resolveBlobForHttp(key);
+  if (!found) return null;
+  try {
+    return { bytes: readFileSync(found.path), contentType: found.contentType };
   } catch {
     return null;
   }

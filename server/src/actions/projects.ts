@@ -210,11 +210,6 @@ export const ProjectsActions = {
       });
       const newDir = moved.path;
       const now = new Date();
-      await db
-        .update(schema.projects)
-        .set({ workspaceDir: newDir, updatedAt: now })
-        .where(eq(schema.projects.id, args.projectId));
-
       const rewriteAnyOld = (p: string | null) => {
         for (const srcDir of [oldDir, ...extraDirs]) {
           const next = rewritePathPrefix(p, srcDir, newDir);
@@ -223,43 +218,55 @@ export const ProjectsActions = {
         return p;
       };
 
-      for (const n of nodeRows) {
-        const nextPath = rewriteAnyOld(n.filePath);
-        if (nextPath !== n.filePath) {
-          await db
-            .update(schema.canvasNodes)
-            .set({ filePath: nextPath, updatedAt: now })
-            .where(eq(schema.canvasNodes.id, n.id));
-        }
-      }
-
       const assetRows = await db
         .select()
         .from(schema.assets)
         .where(eq(schema.assets.projectId, args.projectId));
-      for (const a of assetRows) {
-        const nextPath = rewriteAnyOld(a.filePath);
-        if (nextPath !== a.filePath) {
-          await db
-            .update(schema.assets)
-            .set({ filePath: nextPath })
-            .where(eq(schema.assets.id, a.id));
-        }
-      }
-
       const recordRows = await db
         .select()
         .from(schema.generationRecords)
         .where(eq(schema.generationRecords.projectId, args.projectId));
+
+      const batchUpdates = [
+        db
+          .update(schema.projects)
+          .set({ workspaceDir: newDir, updatedAt: now })
+          .where(eq(schema.projects.id, args.projectId)),
+      ];
+      for (const n of nodeRows) {
+        const nextPath = rewriteAnyOld(n.filePath);
+        if (nextPath !== n.filePath) {
+          batchUpdates.push(
+            db
+              .update(schema.canvasNodes)
+              .set({ filePath: nextPath, updatedAt: now })
+              .where(eq(schema.canvasNodes.id, n.id)) as never,
+          );
+        }
+      }
+      for (const a of assetRows) {
+        const nextPath = rewriteAnyOld(a.filePath);
+        if (nextPath !== a.filePath) {
+          batchUpdates.push(
+            db
+              .update(schema.assets)
+              .set({ filePath: nextPath })
+              .where(eq(schema.assets.id, a.id)) as never,
+          );
+        }
+      }
       for (const r of recordRows) {
         const nextPath = rewriteAnyOld(r.filePath);
         if (nextPath !== r.filePath) {
-          await db
-            .update(schema.generationRecords)
-            .set({ filePath: nextPath })
-            .where(eq(schema.generationRecords.id, r.id));
+          batchUpdates.push(
+            db
+              .update(schema.generationRecords)
+              .set({ filePath: nextPath })
+              .where(eq(schema.generationRecords.id, r.id)) as never,
+          );
         }
       }
+      await db.batch(batchUpdates as [typeof batchUpdates[0], ...typeof batchUpdates]);
 
       ctx.invalidateQueries();
       return {
@@ -271,11 +278,32 @@ export const ProjectsActions = {
   }),
 
   deleteProject: defineAction({
-    description: "Deletes one canvas project together with all of its nodes and edges.",
+    description: "Deletes one canvas project together with all of its nodes, edges, assets, records, and owned blobs.",
     request: z.object({ id: z.string() }),
     response: okResponse,
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
+      const [nodeRows, assetRows, recordRows] = await Promise.all([
+        db
+          .select({
+            mediaBlobKey: schema.canvasNodes.mediaBlobKey,
+            posterBlobKey: schema.canvasNodes.posterBlobKey,
+            proxyBlobKey: schema.canvasNodes.proxyBlobKey,
+          })
+          .from(schema.canvasNodes)
+          .where(eq(schema.canvasNodes.projectId, args.id)),
+        db
+          .select({
+            mediaBlobKey: schema.assets.mediaBlobKey,
+            posterBlobKey: schema.assets.posterBlobKey,
+          })
+          .from(schema.assets)
+          .where(eq(schema.assets.projectId, args.id)),
+        db
+          .select({ mediaBlobKey: schema.generationRecords.mediaBlobKey })
+          .from(schema.generationRecords)
+          .where(eq(schema.generationRecords.projectId, args.id)),
+      ]);
       await db.batch([
         db
           .delete(schema.canvasNodes)
@@ -283,8 +311,32 @@ export const ProjectsActions = {
         db
           .delete(schema.canvasEdges)
           .where(eq(schema.canvasEdges.projectId, args.id)),
+        db
+          .delete(schema.assets)
+          .where(eq(schema.assets.projectId, args.id)),
+        db
+          .delete(schema.generationRecords)
+          .where(eq(schema.generationRecords.projectId, args.id)),
         db.delete(schema.projects).where(eq(schema.projects.id, args.id)),
       ]);
+      // Best-effort cleanup of blobs scoped to this project id.
+      const ownedPrefix = `/${args.id}/`;
+      const blobKeys = new Set<string>();
+      for (const n of nodeRows) {
+        if (n.mediaBlobKey?.includes(ownedPrefix)) blobKeys.add(n.mediaBlobKey);
+        if (n.posterBlobKey?.includes(ownedPrefix)) blobKeys.add(n.posterBlobKey);
+        if (n.proxyBlobKey?.includes(ownedPrefix)) blobKeys.add(n.proxyBlobKey);
+      }
+      for (const a of assetRows) {
+        if (a.mediaBlobKey?.includes(ownedPrefix)) blobKeys.add(a.mediaBlobKey);
+        if (a.posterBlobKey?.includes(ownedPrefix)) blobKeys.add(a.posterBlobKey);
+      }
+      for (const r of recordRows) {
+        if (r.mediaBlobKey?.includes(ownedPrefix)) blobKeys.add(r.mediaBlobKey);
+      }
+      for (const key of blobKeys) {
+        await ctx.blobs.delete(key).catch(() => {});
+      }
       ctx.invalidateQueries();
       return { ok: true };
     },
