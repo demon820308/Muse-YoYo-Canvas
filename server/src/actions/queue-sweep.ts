@@ -347,32 +347,10 @@ export async function repairOrphanedMediaPointers(
 }
 
 const STALE_WORKING_MS = 10 * 60 * 1000;
-const STALE_WORKING_MESSAGE = "上次运行被中断，点重新运行即可再试";
-
-function isLocalProcessTaskId(taskId: string | null): boolean {
-  return Boolean(taskId && (taskId.startsWith("agy-") || taskId.startsWith("gweb-")));
-}
-
-/** Fails local AGY / Gemini-web tasks left in "working" from a previous process run. */
-export async function recoverOrphanedLocalTasks(db: Db): Promise<number> {
-  const rows = await db
-    .select()
-    .from(schema.canvasNodes)
-    .where(eq(schema.canvasNodes.genStatus, "working"));
-  let recovered = 0;
-  for (const row of rows) {
-    if (!isLocalProcessTaskId(row.genTaskId)) continue;
-    await markFailed(db, row.id, STALE_WORKING_MESSAGE);
-    recovered += 1;
-  }
-  return recovered;
-}
-
 /** Fails orphaned "working" nodes so they become retryable. Nodes with
  * a background task in flight (genTaskId set) are exempt: media tasks
  * legitimately run for many minutes and deliver through the complete*
- * callbacks. Local in-process tasks (agy-/gweb-) still time out after
- * STALE_WORKING_MS if they somehow fail to settle. */
+ * callbacks. */
 export async function recoverStaleWorking(db: Db): Promise<number> {
   const rows = await db
     .select()
@@ -381,10 +359,10 @@ export async function recoverStaleWorking(db: Db): Promise<number> {
   const now = Date.now();
   let recovered = 0;
   for (const row of rows) {
-    if (row.genTaskId && !isLocalProcessTaskId(row.genTaskId)) continue;
+    if (row.genTaskId) continue;
     const startedAt = row.genStartedAt ?? row.updatedAt;
     if (now - startedAt.getTime() > STALE_WORKING_MS) {
-      await markFailed(db, row.id, STALE_WORKING_MESSAGE);
+      await markFailed(db, row.id, "上次运行被中断，点重新运行即可再试");
       recovered += 1;
     }
   }

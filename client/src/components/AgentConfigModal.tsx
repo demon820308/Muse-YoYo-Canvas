@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IconCheck, IconPlus, IconTrash, IconX } from "../icons";
-import { formatAgyModelShortName, useAgyStatus } from "../hooks/use-agy";
 
-export type AgentProvider = "muse" | "openai" | "anthropic" | "agy";
+export type AgentProvider = "muse" | "openai" | "anthropic";
 
 export type MaskedAgentProfile = {
   id: string;
@@ -39,7 +38,6 @@ export function AgentConfigModal({
   onRefresh: () => Promise<void>;
   showToast: (msg: string) => void;
 }) {
-  const agy = useAgyStatus();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [provider, setProvider] = useState<"openai" | "anthropic">("openai");
@@ -158,7 +156,7 @@ export function AgentConfigModal({
   };
 
   const startEdit = (p: MaskedAgentProfile) => {
-    if (p.builtin || p.provider === "muse" || p.provider === "agy") return;
+    if (p.builtin || p.provider === "muse") return;
     setEditingId(p.id);
     setName(p.name);
     setProvider(p.provider);
@@ -278,7 +276,7 @@ export function AgentConfigModal({
           <div>
             <h3 className="text-sm font-semibold">Agent 模型配置</h3>
             <p className="text-[11px] text-[var(--dim)]">
-              支持 Muse (YoYo桥)、本地 AGY CLI 与自定义 OpenAI / Anthropic 端点
+              支持 Muse (YoYo桥) 与自定义 OpenAI / Anthropic 端点
             </p>
           </div>
           <button
@@ -294,15 +292,10 @@ export function AgentConfigModal({
         <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
           {profiles.map((p) => {
             const active = p.id === activeProfileId;
-            const agyReady = p.provider === "agy" ? (agy.status ? agy.ready : Boolean(p.ready)) : true;
             const titleText =
               p.provider === "muse"
                 ? p.name
-                : p.provider === "agy"
-                  ? agyReady
-                    ? `${formatAgyModelShortName(agy.status?.model || p.model, agy.status?.models, p.modelLabel)} · AGY`
-                    : "AGY（未就绪）"
-                  : p.model.trim() || p.name;
+                : p.model.trim() || p.name;
             return (
               <div
                 key={p.id}
@@ -327,17 +320,13 @@ export function AgentConfigModal({
                   <div className="mt-0.5 truncate text-[11px] text-[var(--dim)]">
                     {p.provider === "muse"
                       ? "通过 YoYo桥 调用 Muse 账号推理（免 API Key）"
-                      : p.provider === "agy"
-                        ? agyReady
-                          ? `使用本机 AGY CLI（${agy.status?.model || p.model}，免 API Key）`
-                          : "未就绪：请先在顶部「AGY 引擎」完成部署、登录并启用"
-                        : `${p.name ? `${p.name} · ` : ""}${p.baseUrl}${p.hasApiKey ? ` · ${p.apiKeyMasked}` : ""}`}
+                      : `${p.name ? `${p.name} · ` : ""}${p.baseUrl}${p.hasApiKey ? ` · ${p.apiKeyMasked}` : ""}`}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
-                    disabled={testing || (p.provider === "agy" && !agyReady)}
+                    disabled={testing}
                     onClick={() => handleTest({ id: p.id, provider: p.provider })}
                     className="rounded-lg border border-[var(--border)] px-2 py-1 text-[11px] hover:bg-[var(--hover)] disabled:opacity-50"
                   >
@@ -346,7 +335,6 @@ export function AgentConfigModal({
                   {!active ? (
                     <button
                       type="button"
-                      disabled={p.provider === "agy" && !agyReady}
                       onClick={() => handleActivate(p.id)}
                       className="rounded-lg bg-[var(--text)] px-2 py-1 text-[11px] text-[var(--bg)] hover:opacity-90 disabled:opacity-40"
                     >

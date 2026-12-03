@@ -45,10 +45,6 @@ import {
 import { useToolbarActions } from "./hooks/use-toolbar-actions";
 import { AppDialogs } from "./components/AppDialogs";
 import { BridgeSetupModal, type BridgeSummary } from "./components/BridgeSetupModal";
-import { AgySetupModal } from "./components/AgySetupModal";
-import { GeminiWebSetupModal } from "./components/GeminiWebSetupModal";
-import { useAgyStatus } from "./hooks/use-agy";
-import { useGeminiWebStatus } from "./hooks/use-gemini-web";
 import { AppCanvasWorkspace } from "./components/AppCanvasWorkspace";
 import { TopProjectBar } from "./components/TopProjectBar";
 import { type PreviewTarget } from "./components/MediaPreviewDialog";
@@ -112,10 +108,6 @@ export function App() {
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
   const [bridgeModalOpen, setBridgeModalOpen] = useState(false);
-  const [agyModalOpen, setAgyModalOpen] = useState(false);
-  const { status: agyStatus } = useAgyStatus();
-  const [geminiWebModalOpen, setGeminiWebModalOpen] = useState(false);
-  const { status: geminiWebStatus } = useGeminiWebStatus();
   const [bridgeSummary, setBridgeSummary] = useState<BridgeSummary | null>(null);
   const [bridgeSummaryTimeout, setBridgeSummaryTimeout] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
@@ -929,10 +921,6 @@ export function App() {
         bridgeSummary={bridgeSummary}
         bridgeSummaryTimeout={bridgeSummaryTimeout}
         onOpenBridgeModal={() => setBridgeModalOpen(true)}
-        agyStatus={agyStatus}
-        onOpenAgyModal={() => setAgyModalOpen(true)}
-        geminiWebStatus={geminiWebStatus}
-        onOpenGeminiWebModal={() => setGeminiWebModalOpen(true)}
         importReport={importReport}
         dismissImportReport={() => setImportReport(null)}
       />
@@ -1184,18 +1172,6 @@ export function App() {
         open={bridgeModalOpen}
         onClose={() => setBridgeModalOpen(false)}
         onSummaryChange={() => void refreshBridgeSummary()}
-        showToast={showToast}
-      />
-
-      <AgySetupModal
-        open={agyModalOpen}
-        onClose={() => setAgyModalOpen(false)}
-        showToast={showToast}
-      />
-
-      <GeminiWebSetupModal
-        open={geminiWebModalOpen}
-        onClose={() => setGeminiWebModalOpen(false)}
         showToast={showToast}
       />
     </div>

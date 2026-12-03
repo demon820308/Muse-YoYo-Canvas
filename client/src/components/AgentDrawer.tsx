@@ -14,7 +14,7 @@ import {
   AgentConfigModal,
   type MaskedAgentProfile,
 } from "./AgentConfigModal";
-import { formatAgyModelShortName, useAgyStatus } from "../hooks/use-agy";
+
 import { AgentOrbIcon } from "./AgentOrbIcon";
 import {
   AgentSkillsPanel,
@@ -241,7 +241,7 @@ export function AgentDrawer({
   showToast: (msg: string) => void;
   onBusyChange?: (busy: boolean) => void;
 }) {
-  const agy = useAgyStatus();
+
   const [profiles, setProfiles] = useState<MaskedAgentProfile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState("muse-bridge");
   const [configOpen, setConfigOpen] = useState(false);
@@ -495,24 +495,10 @@ export function AgentDrawer({
     });
   }, [messages, busy, confirmRegenMsgId]);
 
-  const profileDisplayName = useCallback(
-    (p: MaskedAgentProfile) => {
-      if (p.provider === "muse") return p.name;
-      if (p.provider === "agy") {
-        const ready = agy.status ? agy.ready : Boolean(p.ready);
-        if (!ready) return "AGY（未就绪）";
-        const modelId = agy.status?.model || p.model;
-        const shortName = formatAgyModelShortName(
-          modelId,
-          agy.status?.models,
-          p.modelLabel,
-        );
-        return `${shortName} · AGY`;
-      }
-      return p.model.trim() || p.name;
-    },
-    [agy.ready, agy.status],
-  );
+  const profileDisplayName = useCallback((p: MaskedAgentProfile) => {
+    if (p.provider === "muse") return p.name;
+    return p.model.trim() || p.name;
+  }, []);
 
   const switchProfile = async (id: string) => {
     const prev = activeProfileId;
@@ -1706,16 +1692,11 @@ export function AgentDrawer({
                     })()
                   }
                 >
-                  {profiles.map((p) => {
-                    const agyDisabled =
-                      p.provider === "agy" &&
-                      !(agy.status ? agy.ready : Boolean(p.ready));
-                    return (
-                      <option key={p.id} value={p.id} disabled={agyDisabled}>
-                        {profileDisplayName(p)}
-                      </option>
-                    );
-                  })}
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {profileDisplayName(p)}
+                    </option>
+                  ))}
                 </select>
                 <button
                   type="button"

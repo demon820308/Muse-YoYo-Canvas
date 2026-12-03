@@ -70,7 +70,6 @@ import {
   genEngineSchema,
   inferGenerationEngine,
   recordGenerationOutcome,
-  type GenEngineSource,
 } from "./generation-records";
 import { expandHome, isInProjectDir } from "./project-dirs";
 import { clampVideoSeconds } from "./ratios";
@@ -85,7 +84,6 @@ export const GenerationActions = {
     request: z.object({
       projectId: z.string(),
       nodeId: z.string(),
-      engine: z.enum(["muse", "agy", "gemini-web"]).optional(),
       maskMode: z.enum(["remove", "outfit", "face", "custom"]).optional(),
     }),
     response: genResult,
@@ -97,18 +95,12 @@ export const GenerationActions = {
         return { status: "failed" as const, error: "节点不存" };
       }
       const target = await forkSiblingForRegen(db, node);
-      if (args.engine) {
-        ctx.localAgy?.setNodeEngine(target.id, args.engine);
-      } else if (target.id !== node.id) {
-        ctx.localAgy?.copyNodeEngine(node.id, target.id);
-      }
       await markWorking(db, target.id, { genKind: "image" });
       const fresh = (await getNodeRow(db, target.id)) ?? target;
       const result = await dispatchImageGeneration(
         ctx,
         db,
         fresh,
-        args.engine,
         args.maskMode,
       );
       ctx.invalidateQueries();
@@ -175,7 +167,6 @@ export const GenerationActions = {
     request: z.object({
       projectId: z.string(),
       nodeId: z.string(),
-      engine: z.enum(["muse", "agy", "gemini-web"]).optional(),
       maskMode: z.enum(["remove", "outfit", "face", "custom"]).optional(),
     }),
     response: genResult,
@@ -185,16 +176,12 @@ export const GenerationActions = {
       if (!node || node.projectId !== args.projectId || node.type !== "config") {
         return { status: "failed" as const, error: "配置节点不存" };
       }
-      if (args.engine) {
-        ctx.localAgy?.setNodeEngine(node.id, args.engine);
-      }
       await markWorking(db, node.id, { genKind: node.genMode ?? "image" });
       const fresh = (await getNodeRow(db, node.id)) ?? node;
       const result = await dispatchConfigGeneration(
         ctx,
         db,
         fresh,
-        args.engine,
         args.maskMode,
       );
       ctx.invalidateQueries();
@@ -218,7 +205,6 @@ export const GenerationActions = {
           reverseMode: z
             .enum(["concise", "chinese", "detailed", "english", "grid"])
             .optional(),
-          engine: z.enum(["muse", "agy"]).optional(),
         })
         .optional(),
     }),
@@ -240,9 +226,6 @@ export const GenerationActions = {
       const node = await getNodeRow(db, args.nodeId);
       if (!node || node.projectId !== args.projectId || !TOOL_TYPES.has(node.type)) {
         return { status: "failed" as const, error: "工具节点不存" };
-      }
-      if (args.options?.engine) {
-        ctx.localAgy?.setNodeEngine(node.id, args.options.engine);
       }
       await markWorking(db, node.id, { genKind: "tool" });
       const fresh = (await getNodeRow(db, node.id)) ?? node;
@@ -270,7 +253,6 @@ export const GenerationActions = {
     request: z.object({
       projectId: z.string(),
       nodeId: z.string(),
-      engine: z.enum(["muse", "agy", "gemini-web"]).optional(),
     }),
     response: okResponse,
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
@@ -283,11 +265,6 @@ export const GenerationActions = {
         throw new Error("enqueueGeneration: 工具节点不进生成队列，请在节点上点运");
       }
       const target = await forkSiblingForRegen(db, node);
-      if (args.engine) {
-        ctx.localAgy?.setNodeEngine(target.id, args.engine);
-      } else if (target.id !== node.id) {
-        ctx.localAgy?.copyNodeEngine(node.id, target.id);
-      }
       await db
         .update(schema.canvasNodes)
         .set({
@@ -339,29 +316,6 @@ export const GenerationActions = {
         .orderBy(asc(schema.canvasNodes.updatedAt));
       const projectRows = await db.select().from(schema.projects);
       const names = new Map(projectRows.map((p) => [p.id, p.name]));
-      const hasQueued = rows.some((n) => n.genStatus === "queued" && !n.genTaskId);
-      const gwebReady = hasQueued
-        ? Boolean(ctx.localGeminiWeb && (await ctx.localGeminiWeb.isReady()))
-        : false;
-      const agyReady = hasQueued
-        ? Boolean(ctx.localAgy && (await ctx.localAgy.isReady()))
-        : false;
-      const resolveRequestEngine = (n: (typeof rows)[number]): GenEngineSource => {
-        if (n.genTaskId || n.genStatus === "working") {
-          return inferGenerationEngine(n);
-        }
-        const isImg =
-          n.type === "image" || (n.type === "config" && (n.genMode ?? "image") === "image");
-        if (isImg) {
-          const def = gwebReady ? "gemini-web" : agyReady ? "agy" : "muse";
-          return ctx.localAgy?.getNodeEngine(n.id, def) ?? def;
-        }
-        if (n.type === "config" && n.genMode === "text") {
-          const picked = ctx.localAgy?.getNodeEngine(n.id, "muse");
-          return picked === "agy" && agyReady ? "agy" : "muse";
-        }
-        return inferGenerationEngine(n);
-      };
       return {
         requests: rows.map((n) => ({
           projectId: n.projectId,
@@ -371,7 +325,7 @@ export const GenerationActions = {
           nodeTitle: n.title,
           nodeType: n.type,
           genKind: n.genKind,
-          genEngine: resolveRequestEngine(n),
+          genEngine: inferGenerationEngine(n),
           genStatus: n.genStatus,
           genStartedAt: n.genStartedAt ? n.genStartedAt.toISOString() : null,
           prompt: (n.prompt || n.content).trim(),
@@ -590,11 +544,6 @@ export const GenerationActions = {
             updatedAt: new Date(),
           })
           .where(eq(schema.canvasNodes.id, node.id));
-        if (node.genTaskId?.startsWith("agy-")) {
-          ctx.localAgy?.cancelTask(node.genTaskId);
-        } else if (node.genTaskId?.startsWith("gweb-")) {
-          ctx.localGeminiWeb?.cancelTask(node.genTaskId);
-        }
         await cancelNodeBridgeJobs(db, node.id);
         ctx.invalidateQueries();
       }

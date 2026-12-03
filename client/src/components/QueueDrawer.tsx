@@ -56,14 +56,6 @@ const GEN_ENGINE_META: Record<
   NonNullable<QueueRequest["genEngine"]>,
   { label: string; cls: string }
 > = {
-  "gemini-web": {
-    label: "Gemini 网页版",
-    cls: "bg-[var(--teal-soft)] text-[var(--teal)]",
-  },
-  agy: {
-    label: "AGY",
-    cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
-  },
   muse: {
     label: "Muse 桥",
     cls: "bg-[var(--surface-3)] text-[var(--dim)]",

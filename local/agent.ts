@@ -4,7 +4,7 @@
 //   - 连接测试（POST /agent/test）
 //   - Muse 桥异步轮次管理（POST /agent/chat + GET /agent/turn）
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -17,9 +17,7 @@ import { atomicWriteFileSync } from "./atomic-write";
 import { getDataDir } from "./config";
 import { readBlobBytes } from "./blobs";
 import { effectiveProfiles } from "./bridge-profiles";
-import { getAgyStatus, loadAgyConfig, runAgyPrompt, streamAgyChat } from "./agy";
-
-export type AgentProvider = "muse" | "openai" | "anthropic" | "agy";
+export type AgentProvider = "muse" | "openai" | "anthropic";
 
 export type AgentProfile = {
   id: string;
@@ -130,27 +128,6 @@ const BUILTIN_MUSE_PROFILE: AgentProfile = {
   model: "muse-bridge",
 };
 
-const BUILTIN_AGY_PROFILE: AgentProfile = {
-  id: "agy-cli",
-  name: "AGY CLI (本地模型)",
-  provider: "agy",
-  baseUrl: "",
-  apiKey: "",
-  model: "gemini-3.8-flash-medium",
-};
-
-const AGENT_RESPONSE_JSON_SCHEMA = {
-  type: "object",
-  properties: {
-    reply: { type: "string" },
-    operations: {
-      type: "array",
-      items: { type: "object" },
-    },
-  },
-  required: ["reply", "operations"],
-};
-
 function configPath(): string {
   return resolve(getDataDir(), "agent-config.json");
 }
@@ -166,15 +143,13 @@ function loadConfig(): StoredAgentConfig {
               Boolean(
                 p &&
                   typeof p.id === "string" &&
-                  p.id !== BUILTIN_MUSE_PROFILE.id &&
-                  p.id !== BUILTIN_AGY_PROFILE.id,
+                  p.id !== BUILTIN_MUSE_PROFILE.id,
               ),
           )
         : [];
       const activeProfileId =
         typeof raw.activeProfileId === "string" &&
         (raw.activeProfileId === BUILTIN_MUSE_PROFILE.id ||
-          raw.activeProfileId === BUILTIN_AGY_PROFILE.id ||
           profiles.some((p) => p.id === raw.activeProfileId))
           ? raw.activeProfileId
           : BUILTIN_MUSE_PROFILE.id;
@@ -214,16 +189,8 @@ function toMasked(p: AgentProfile, builtin = false): MaskedAgentProfile {
   };
 }
 
-function getBuiltinAgyProfile(): AgentProfile {
-  const agyCfg = loadAgyConfig();
-  return {
-    ...BUILTIN_AGY_PROFILE,
-    model: agyCfg.model || BUILTIN_AGY_PROFILE.model,
-  };
-}
-
 function getAllProfiles(cfg: StoredAgentConfig): AgentProfile[] {
-  return [BUILTIN_MUSE_PROFILE, getBuiltinAgyProfile(), ...cfg.profiles];
+  return [BUILTIN_MUSE_PROFILE, ...cfg.profiles];
 }
 
 function resolveOpenAiEndpoint(baseUrl: string): string {
@@ -488,31 +455,6 @@ const ALLOWED_VISION_MIMES = new Set([
   "image/gif",
 ]);
 const MAX_VISION_BYTES = 4 * 1024 * 1024;
-
-function materializeAgyVisionImages(
-  refs?: { label?: string; mediaUrl?: string }[],
-): { dir: string; files: { label: string; path: string }[] } | null {
-  const images = loadVisionImages(refs);
-  if (images.length === 0) return null;
-  const dir = resolve(getDataDir(), "tmp-agy-vision");
-  mkdirSync(dir, { recursive: true });
-  const files: { label: string; path: string }[] = [];
-  for (let i = 0; i < images.length; i++) {
-    const img = images[i]!;
-    const ext =
-      img.mimeType === "image/png"
-        ? "png"
-        : img.mimeType === "image/webp"
-          ? "webp"
-          : img.mimeType === "image/gif"
-            ? "gif"
-            : "jpg";
-    const filePath = resolve(dir, `ref-${Date.now()}-${i}.${ext}`);
-    writeFileSync(filePath, Buffer.from(img.base64, "base64"));
-    files.push({ label: img.label, path: filePath });
-  }
-  return { dir, files };
-}
 
 function loadVisionImages(
   refs?: { label?: string; mediaUrl?: string }[],
@@ -979,19 +921,10 @@ export async function handleAgent(
 
   if (req.method === "GET" && path === "/agent/config") {
     const cfg = loadConfig();
-    const agyStatus = await getAgyStatus(false);
-    const builtinAgy = getBuiltinAgyProfile();
-    const matchedModel = agyStatus.models.find((m) => m.id === builtinAgy.model);
-    const agyProfile: MaskedAgentProfile = {
-      ...toMasked(builtinAgy, true),
-      ready: agyStatus.ready,
-      modelLabel: matchedModel?.label ?? builtinAgy.model,
-    };
     return json({
       activeProfileId: cfg.activeProfileId,
       profiles: [
         toMasked(BUILTIN_MUSE_PROFILE, true),
-        agyProfile,
         ...cfg.profiles.map((p) => toMasked(p)),
       ],
     });
@@ -1001,15 +934,7 @@ export async function handleAgent(
     const body = (await req.json().catch(() => null)) as { id?: string } | null;
     if (!body?.id) return json({ error: "缺少 id" }, 400);
     const cfg = loadConfig();
-    if (body.id === BUILTIN_AGY_PROFILE.id) {
-      const agyStatus = await getAgyStatus(false);
-      if (!agyStatus.ready) {
-        return json(
-          { error: "AGY CLI 尚未部署、登录或启用，请先在顶部「AGY 引擎」完成配置" },
-          400,
-        );
-      }
-    } else if (
+    if (
       body.id !== BUILTIN_MUSE_PROFILE.id &&
       !cfg.profiles.some((p) => p.id === body.id)
     ) {
@@ -1073,11 +998,7 @@ export async function handleAgent(
 
   if (req.method === "POST" && path === "/agent/config/delete") {
     const body = (await req.json().catch(() => null)) as { id?: string } | null;
-    if (
-      !body?.id ||
-      body.id === BUILTIN_MUSE_PROFILE.id ||
-      body.id === BUILTIN_AGY_PROFILE.id
-    ) {
+    if (!body?.id || body.id === BUILTIN_MUSE_PROFILE.id) {
       return json({ error: "内置模型配置不可删除" }, 400);
     }
     const cfg = loadConfig();
@@ -1153,27 +1074,6 @@ export async function handleAgent(
         return json({
           ok: true,
           message: `YoYo桥已配对（${profiles.length} 个档案可用），Muse Agent 通道就绪`,
-          latencyMs: Date.now() - startedAt,
-        });
-      }
-
-      if (provider === "agy") {
-        const agyStatus = await getAgyStatus(false);
-        if (!agyStatus.ready) {
-          return json({
-            ok: false,
-            error: "AGY CLI 尚未部署、登录或启用，请先在顶部「AGY 引擎」完成配置",
-            latencyMs: Date.now() - startedAt,
-          });
-        }
-        const res = await runAgyPrompt({
-          prompt: "Reply with exactly: OK",
-          model: (body?.model ?? agyStatus.model).trim(),
-          timeoutMs: 30_000,
-        });
-        return json({
-          ok: true,
-          message: `连接成功（AGY 模型响应：${res.response.trim().slice(0, 40)}）`,
           latencyMs: Date.now() - startedAt,
         });
       }
@@ -1294,77 +1194,6 @@ export async function handleAgent(
         createdAt: Date.now(),
       });
       return json({ status: "pending", turnId, jobId: job.jobId });
-    }
-
-    if (profile.provider === "agy") {
-      const agyStatus = await getAgyStatus(false);
-      if (!agyStatus.ready) {
-        return json(
-          { error: "AGY CLI 尚未部署、登录或启用，请先在顶部「AGY 引擎」完成配置" },
-          400,
-        );
-      }
-      const vision = materializeAgyVisionImages(body?.imageRefs);
-      const visionHint = vision
-        ? `\n\n【附带本地参考图（请使用工具读取查看）】\n${vision.files
-            .map((f) => `- ${f.label}: ${f.path}`)
-            .join("\n")}`
-        : "";
-      const historyText = messages
-        .slice(-12)
-        .map((m) => `${m.role === "user" ? "用户" : "助手"}：${m.content}`)
-        .join("\n\n");
-      const fullPrompt = [
-        `系统指令：\n${systemPrompt}`,
-        `对话记录：\n${historyText}${contextBlock}${visionHint}`,
-        `请严格按 JSON Schema 返回 {"reply": "...", "operations": [...]}。`,
-      ].join("\n\n");
-      const addDirs = vision ? [vision.dir] : [];
-      if (body?.stream) {
-        return streamAgyChat({
-          prompt: fullPrompt,
-          model: agyStatus.model,
-          addDirs,
-          jsonSchema: AGENT_RESPONSE_JSON_SCHEMA,
-          parseResponse: parseAgentJsonResponse,
-          abortSignal: req.signal,
-        });
-      }
-      try {
-        const res = await runAgyPrompt({
-          prompt: fullPrompt,
-          model: agyStatus.model,
-          addDirs,
-          jsonSchema: AGENT_RESPONSE_JSON_SCHEMA,
-          timeoutMs: 300_000,
-          signal: req.signal,
-        });
-        const structured = res.structuredOutput as
-          | { reply?: unknown; operations?: unknown }
-          | undefined;
-        if (
-          structured &&
-          typeof structured === "object" &&
-          typeof structured.reply === "string"
-        ) {
-          return json({
-            status: "done",
-            reply: structured.reply,
-            operations: Array.isArray(structured.operations) ? structured.operations : [],
-          });
-        }
-        const parsed = parseAgentJsonResponse(res.response);
-        return json({
-          status: "done",
-          reply: parsed.reply,
-          operations: parsed.operations,
-        });
-      } catch (err) {
-        return json(
-          { error: err instanceof Error ? err.message : String(err) },
-          502,
-        );
-      }
     }
 
     try {
@@ -1623,31 +1452,6 @@ export async function handleAgent(
             .slice(-12)
             .map((m) => `${m.role === "user" ? "用户" : "助手"}：${m.content}`)
             .join("\n\n")}`;
-
-    if (profile.provider === "agy") {
-      const agyStatus = await getAgyStatus(false);
-      if (!agyStatus.ready) {
-        return json(
-          { error: "AGY CLI 尚未部署、登录或启用，请先在顶部「AGY 引擎」完成配置" },
-          400,
-        );
-      }
-      try {
-        const res = await runAgyPrompt({
-          prompt: `${extractSystem}\n\n${sourceContent}`,
-          model: agyStatus.model,
-          timeoutMs: 60_000,
-          signal: req.signal,
-        });
-        const draft = parseSkillDraftJson(res.response);
-        return json({ ok: true, draft });
-      } catch (err) {
-        return json(
-          { error: err instanceof Error ? err.message : String(err) },
-          502,
-        );
-      }
-    }
 
     try {
       const raw =

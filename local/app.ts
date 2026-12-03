@@ -13,13 +13,10 @@ import type { ActionDefinition, Ctx } from "@hatch/space-sdk";
 import { Actions } from "../server/src/actions";
 import { ensureBridgeJobsTable } from "../server/src/actions/bridge-jobs";
 import type { Db } from "../server/src/actions/contracts";
-import { recoverOrphanedLocalTasks } from "../server/src/actions/queue-sweep";
 import { resolveBlobForHttp } from "./blobs";
 import { handleAgent } from "./agent";
-import { handleAgy, warmAgyDaemon } from "./agy";
 import { handleBridge } from "./bridge";
 import { handleBridgeAdmin } from "./bridge-admin";
-import { handleGeminiWeb } from "./gemini-web";
 import { CLIENT_DIST, HOST, PORT } from "./config";
 import { createCtx } from "./ctx";
 import { openDb } from "./db";
@@ -32,9 +29,7 @@ import { tunnelWizard } from "./tunnel";
 
 const { db } = openDb();
 await ensureBridgeJobsTable(db as unknown as Db);
-await recoverOrphanedLocalTasks(db as unknown as Db);
 const ctx: Ctx = createCtx(db);
-warmAgyDaemon();
 
 const actionByName = Actions as unknown as Record<
   string,
@@ -147,12 +142,6 @@ const server = Bun.serve({
     }
     if (url.pathname.startsWith("/agent/")) {
       return handleAgent(req, url, { db: db as unknown as Db });
-    }
-    if (url.pathname.startsWith("/agy/")) {
-      return handleAgy(req, url);
-    }
-    if (url.pathname.startsWith("/gemini-web/")) {
-      return handleGeminiWeb(req, url);
     }
     if (
       url.pathname === "/bridge-admin" ||

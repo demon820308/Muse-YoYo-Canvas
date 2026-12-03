@@ -22,7 +22,7 @@ import {
 
 export type GenerationOutcomeStatus = "done" | "failed" | "stopped" | "cancelled";
 
-export const genEngineSchema = z.enum(["muse", "agy", "gemini-web", "local"]);
+export const genEngineSchema = z.enum(["muse", "local"]);
 export type GenEngineSource = z.infer<typeof genEngineSchema>;
 
 const LOCAL_TOOL_NODE_TYPES = new Set([
@@ -31,24 +31,13 @@ const LOCAL_TOOL_NODE_TYPES = new Set([
   "video-compose",
 ]);
 
-function inferEngineFromFilePath(filePath: string | null | undefined): GenEngineSource | null {
-  if (!filePath) return null;
-  const base = filePath.split(/[\\/]/).pop() ?? "";
-  if (base.startsWith("gw-")) return "gemini-web";
-  if (base.startsWith("nb-")) return "agy";
-  return null;
-}
-
 export function inferGenerationEngine(node: {
   type: NodeRow["type"];
   genTaskId?: string | null;
   filePath?: string | null;
 }): GenEngineSource {
-  if (node.genTaskId?.startsWith("gweb-")) return "gemini-web";
-  if (node.genTaskId?.startsWith("agy-")) return "agy";
   if (LOCAL_TOOL_NODE_TYPES.has(node.type)) return "local";
-  if (node.genTaskId?.startsWith("bridge-")) return "muse";
-  return inferEngineFromFilePath(node.filePath) ?? "muse";
+  return "muse";
 }
 
 export type GenerationOutcome = {
@@ -208,7 +197,7 @@ export const GenerationRecordsActions = {
         .where(eq(schema.canvasNodes.projectId, args.projectId));
       const liveIds = new Set(nodeRows.map((n) => n.id));
       const parseStoredEngine = (v: string | null): GenEngineSource | null =>
-        v === "muse" || v === "agy" || v === "gemini-web" || v === "local" ? v : null;
+        v === "muse" || v === "local" ? v : null;
       const records = await Promise.all(
         rows.map(async (r) => ({
           id: r.id,
@@ -222,9 +211,7 @@ export const GenerationRecordsActions = {
           genKind: r.genKind,
           genEngine:
             parseStoredEngine(r.genEngine) ??
-            (LOCAL_TOOL_NODE_TYPES.has(r.nodeType)
-              ? "local"
-              : inferEngineFromFilePath(r.filePath) ?? "muse"),
+            (LOCAL_TOOL_NODE_TYPES.has(r.nodeType) ? "local" : "muse"),
           prompt: r.prompt,
           genRatio: r.genRatio,
           genSize: r.genSize,

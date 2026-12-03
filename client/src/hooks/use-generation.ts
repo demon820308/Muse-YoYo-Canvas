@@ -33,8 +33,6 @@ import {
   type CanvasNode,
 } from "../types";
 import { NODE_DEFAULTS } from "./use-node-ops";
-import { useAgyStatus } from "./use-agy";
-import { useGeminiWebStatus } from "./use-gemini-web";
 
 type Viewport = { x: number; y: number; zoom: number };
 
@@ -78,8 +76,6 @@ export function useGeneration({
   onOpenMaskEditor?: (node: CanvasNode) => void;
 }) {
 const queryClient = useQueryClient();
-const agy = useAgyStatus();
-const geminiWeb = useGeminiWebStatus();
 const [genBusyId, setGenBusyId] = useState<string | null>(null);
 // Node whose generation request is in flight from THIS page (the
 // server's genStatus only becomes visible after the action call
@@ -271,21 +267,6 @@ const runGeneration = useCallback(
       const isImageGen =
         node.type === "image" ||
         (node.type === "config" && (node.genMode ?? "image") === "image");
-      const hasExplicitEngine = Boolean(agy.status?.nodeEngines?.[node.id]);
-      const defaultEngine = isImageGen
-        ? geminiWeb.ready
-          ? "gemini-web"
-          : agy.ready
-            ? "agy"
-            : "muse"
-        : "muse";
-      const engine = hasExplicitEngine
-        ? agy.effectiveEngineFor(
-            node.id,
-            defaultEngine,
-            isImageGen ? geminiWeb.ready : false,
-          )
-        : undefined;
       const nodeInputs =
         buildInputsByNodeId(nodesRef.current, edgesRef.current).get(node.id) ?? [];
       const hasMaskInput = nodeInputs.some((n) => n.type === "image-mask");
@@ -298,7 +279,6 @@ const runGeneration = useCallback(
           ? await api.runConfigNode({
               projectId: pid,
               nodeId: node.id,
-              engine,
               maskMode,
             })
           : node.type === "video"
@@ -312,7 +292,6 @@ const runGeneration = useCallback(
               : await api.generateImage({
                   projectId: pid,
                   nodeId: node.id,
-                  engine,
                   maskMode,
                 });
       if (res.status === "done") {
@@ -346,12 +325,10 @@ const runGeneration = useCallback(
       }
       setGenBusyId(null);
       setDirectGenId(null);
-      void queryClient.invalidateQueries({ queryKey: ["agy-status"] });
-      void queryClient.invalidateQueries({ queryKey: ["gemini-web-status"] });
       void refreshGraphFromServer();
     }
   },
-  [agy, beginRunFeedback, flushSave, queryClient, refreshGraphFromServer, settleRunFeedback, showToast],
+  [beginRunFeedback, flushSave, queryClient, refreshGraphFromServer, settleRunFeedback, showToast],
 );
 
 const runTool = useCallback(

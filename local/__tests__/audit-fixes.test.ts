@@ -2,15 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { eq } from "drizzle-orm";
 import {
   isAllowedLocalWrite,
   safeDecodeURIComponent,
   serveFileWithRange,
 } from "../http-guard";
-import { openDb } from "../db";
-import * as schema from "../../server/src/schema";
-import { recoverOrphanedLocalTasks } from "../../server/src/actions/queue-sweep";
 
 describe("local/http-guard", () => {
   test("blocks cross-site writes and DNS-rebinding Host headers, allows local same-origin", () => {
@@ -88,68 +84,5 @@ describe("local/http-guard", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-});
-
-describe("recoverOrphanedLocalTasks", () => {
-  test("recovers orphaned agy-/gweb- working nodes on startup while keeping bridge tasks", async () => {
-    const { db } = openDb();
-    const projectId = `proj-rec-${crypto.randomUUID()}`;
-    const now = new Date();
-    await db.insert(schema.projects).values({
-      id: projectId,
-      name: "recovery-test",
-      workspaceDir: "",
-      createdAt: now,
-      updatedAt: now,
-    });
-    const agyNode = `n-agy-${crypto.randomUUID()}`;
-    const gwebNode = `n-gweb-${crypto.randomUUID()}`;
-    const bridgeNode = `n-bridge-${crypto.randomUUID()}`;
-    await db.insert(schema.canvasNodes).values([
-      {
-        id: agyNode,
-        projectId,
-        type: "image",
-        title: "agy",
-        genStatus: "working",
-        genTaskId: "agy-123",
-        genStartedAt: now,
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: gwebNode,
-        projectId,
-        type: "image",
-        title: "gweb",
-        genStatus: "working",
-        genTaskId: "gweb-456",
-        genStartedAt: now,
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: bridgeNode,
-        projectId,
-        type: "image",
-        title: "bridge",
-        genStatus: "working",
-        genTaskId: "job-789",
-        genStartedAt: now,
-        createdAt: now,
-        updatedAt: now,
-      },
-    ]);
-
-    const recovered = await recoverOrphanedLocalTasks(db as never);
-    expect(recovered).toBeGreaterThanOrEqual(2);
-
-    const [rAgy] = await db.select().from(schema.canvasNodes).where(eq(schema.canvasNodes.id, agyNode));
-    const [rGweb] = await db.select().from(schema.canvasNodes).where(eq(schema.canvasNodes.id, gwebNode));
-    const [rBridge] = await db.select().from(schema.canvasNodes).where(eq(schema.canvasNodes.id, bridgeNode));
-    expect(rAgy?.genStatus).toBe("failed");
-    expect(rGweb?.genStatus).toBe("failed");
-    expect(rBridge?.genStatus).toBe("working");
   });
 });
