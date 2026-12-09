@@ -35,7 +35,7 @@ export function CanvasStage(props: {
   selectedNode: CanvasNode | null;
   nodeDragging: boolean;
   keyboardUp: boolean;
-  directGenId: string | null;
+  directGenIds: Set<string>;
   runFeedback: Record<string, NodeRunFeedback | undefined>;
   showMediaInfo: boolean;
   hasAnyNodes: boolean;
@@ -84,7 +84,7 @@ export function CanvasStage(props: {
     selectedNode,
     nodeDragging,
     keyboardUp,
-    directGenId,
+    directGenIds,
     runFeedback,
     showMediaInfo,
     hasAnyNodes,
@@ -240,7 +240,7 @@ export function CanvasStage(props: {
               flashing={flashId === node.id}
               connectTarget={connectTargetId === node.id || tapConnectNodeId === node.id}
               showHandles={Boolean(connecting)}
-              generating={directGenId === node.id}
+              generating={directGenIds.has(node.id)}
               feedback={runFeedback[node.id]}
               hasWorkflowOutput={relayToWorkflowIds.has(node.id)}
               downstreamVideo={relayDownstreamVideoById.get(node.id) ?? null}

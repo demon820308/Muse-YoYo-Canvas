@@ -275,10 +275,10 @@ export function App() {
 
   // (hooks/use-generation.ts: run dispatch, run feedback, queue)
   const {
-    genBusyId,
-    setGenBusyId,
-    directGenId,
-    setDirectGenId,
+    genBusyIds,
+    markGenBusy,
+    directGenIds,
+    markDirectGen,
     runFeedback,
     beginRunFeedback,
     settleRunFeedback,
@@ -447,8 +447,8 @@ export function App() {
     setInfoNode,
     setEditorDialog,
     setPanelFlash,
-    setGenBusyId,
-    setDirectGenId,
+    markGenBusy,
+    markDirectGen,
     showToast,
     updateSelectedIds,
     deleteNodes,
@@ -975,8 +975,8 @@ export function App() {
         mouseWorld={mouseWorld}
         nodeDragging={nodeDragging}
         keyboardUp={keyboardUp}
-        directGenId={directGenId}
-        genBusyId={genBusyId}
+        directGenIds={directGenIds}
+        genBusyIds={genBusyIds}
         runFeedback={runFeedback}
         showMediaInfo={showMediaInfo}
         panelFlash={panelFlash}

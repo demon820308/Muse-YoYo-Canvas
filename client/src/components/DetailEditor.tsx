@@ -34,7 +34,7 @@ export type DetailEditorProps = {
   selectedReferences: ReferenceInfo[];
   nodes: CanvasNode[];
   inputsByNodeId?: Map<string, CanvasNode[]>;
-  genBusyId: string | null;
+  genBusyIds: Set<string>;
   runFeedback: Record<string, NodeRunFeedback>;
   updateNode: (id: string, patch: Partial<CanvasNode>) => void;
   deleteNodes: (ids: Set<string>) => void;
@@ -52,7 +52,7 @@ export function DetailEditor({
   selectedReferences,
   nodes,
   inputsByNodeId,
-  genBusyId,
+  genBusyIds,
   runFeedback,
   updateNode,
   deleteNodes,
@@ -118,7 +118,7 @@ export function DetailEditor({
           onPatch={(patch) => updateNode(selectedNode.id, patch)}
           onDisconnect={deleteEdge}
           onRun={() => runGeneration(selectedNode)}
-          busy={genBusyId === selectedNode.id}
+          busy={genBusyIds.has(selectedNode.id)}
         />
       ) : selectedNode.type === "text" ? (
         <textarea
@@ -150,7 +150,7 @@ export function DetailEditor({
             )
           }
           onGenerate={() => void runGeneration(selectedNode)}
-          busy={genBusyId === selectedNode.id}
+          busy={genBusyIds.has(selectedNode.id)}
           feedback={runFeedback[selectedNode.id]}
         />
       ) : null}
@@ -162,7 +162,7 @@ export function DetailEditor({
           onPatch={(patch) => updateNode(selectedNode.id, patch)}
           onDisconnect={(edgeId) => deleteEdge(edgeId)}
           onRun={(options) => void runTool(selectedNode, options)}
-          busy={genBusyId === selectedNode.id}
+          busy={genBusyIds.has(selectedNode.id)}
           feedback={runFeedback[selectedNode.id]}
         />
       ) : null}

@@ -76,14 +76,32 @@ export function useGeneration({
   onOpenMaskEditor?: (node: CanvasNode) => void;
 }) {
 const queryClient = useQueryClient();
-const [genBusyId, setGenBusyId] = useState<string | null>(null);
-// Node whose generation request is in flight from THIS page (the
+const [genBusyIds, setGenBusyIds] = useState<Set<string>>(() => new Set());
+// Nodes whose generation request is in flight from THIS page (the
 // server's genStatus only becomes visible after the action call
-// returns). The node card shows its 生成中…” overlay for this id
+// returns). The node card shows its 生成中…” overlay for these ids
 // as well, so the wait is visible from the moment 生成 is clicked;
 // once the call returns, the genStatus watcher tracks the
 // background run to completion.
-const [directGenId, setDirectGenId] = useState<string | null>(null);
+const [directGenIds, setDirectGenIds] = useState<Set<string>>(() => new Set());
+const markGenBusy = useCallback((id: string, busy: boolean) => {
+  setGenBusyIds((cur) => {
+    if (busy === cur.has(id)) return cur;
+    const next = new Set(cur);
+    if (busy) next.add(id);
+    else next.delete(id);
+    return next;
+  });
+}, []);
+const markDirectGen = useCallback((id: string, busy: boolean) => {
+  setDirectGenIds((cur) => {
+    if (busy === cur.has(id)) return cur;
+    const next = new Set(cur);
+    if (busy) next.add(id);
+    else next.delete(id);
+    return next;
+  });
+}, []);
 // One record per node: activeKey/startedAt are set locally the
 // instant a run button is clicked (before any server round-trip,
 // closing the dead zone where a click looked like nothing
@@ -260,8 +278,8 @@ const runGeneration = useCallback(
     if (inFlightRunsRef.current.has(node.id)) return;
     inFlightRunsRef.current.add(node.id);
     beginRunFeedback(node.id, "generate");
-    setGenBusyId(node.id);
-    setDirectGenId(node.id);
+    markGenBusy(node.id, true);
+    markDirectGen(node.id, true);
     try {
       await flushSave();
       const isImageGen =
@@ -325,12 +343,12 @@ const runGeneration = useCallback(
       if (!runFeedbackRef.current[node.id]?.activeKey) {
         inFlightRunsRef.current.delete(node.id);
       }
-      setGenBusyId(null);
-      setDirectGenId(null);
+      markGenBusy(node.id, false);
+      markDirectGen(node.id, false);
       void refreshGraphFromServer();
     }
   },
-  [beginRunFeedback, flushSave, queryClient, refreshGraphFromServer, settleRunFeedback, showToast],
+  [beginRunFeedback, flushSave, markDirectGen, markGenBusy, queryClient, refreshGraphFromServer, settleRunFeedback, showToast],
 );
 
 const runTool = useCallback(
@@ -370,7 +388,7 @@ const runTool = useCallback(
               ? "relay"
               : "extract";
     beginRunFeedback(node.id, runKey);
-    setGenBusyId(node.id);
+    markGenBusy(node.id, true);
     let keepWorking = false;
     try {
       await flushSave();
@@ -400,11 +418,11 @@ const runTool = useCallback(
           clearRunFeedback(node.id);
         }
       }
-      setGenBusyId(null);
+      markGenBusy(node.id, false);
       void refreshGraphFromServer();
     }
   },
-  [beginRunFeedback, clearRunFeedback, flushSave, queryClient, refreshGraphFromServer, settleRunFeedback, showToast],
+  [beginRunFeedback, clearRunFeedback, flushSave, markGenBusy, queryClient, refreshGraphFromServer, settleRunFeedback, showToast],
 );
 
 /** Clear local run-feedback and node running status immediately when a
@@ -414,8 +432,8 @@ const clearStoppedNode = useCallback(
   (nodeId: string) => {
     inFlightRunsRef.current.delete(nodeId);
     clearRunFeedback(nodeId);
-    setGenBusyId((cur) => (cur === nodeId ? null : cur));
-    setDirectGenId((cur) => (cur === nodeId ? null : cur));
+    markGenBusy(nodeId, false);
+    markDirectGen(nodeId, false);
     const cur = nodesRef.current;
     if (
       cur.some(
@@ -632,10 +650,10 @@ useEffect(() => {
 }, [queuedKey, refreshGraphFromServer]);
 
   return {
-    genBusyId,
-    setGenBusyId,
-    directGenId,
-    setDirectGenId,
+    genBusyIds,
+    markGenBusy,
+    directGenIds,
+    markDirectGen,
     runFeedback,
     beginRunFeedback,
     settleRunFeedback,

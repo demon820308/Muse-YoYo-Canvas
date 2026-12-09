@@ -36,8 +36,8 @@ export type AppCanvasWorkspaceProps = {
   mouseWorld: StageProps["mouseWorld"];
   nodeDragging: boolean;
   keyboardUp: boolean;
-  directGenId: string | null;
-  genBusyId: string | null;
+  directGenIds: Set<string>;
+  genBusyIds: Set<string>;
   runFeedback: DetailProps["runFeedback"];
   showMediaInfo: boolean;
   panelFlash: boolean;
@@ -251,7 +251,7 @@ export function AppCanvasWorkspace(p: AppCanvasWorkspaceProps) {
               selectedNode={view.selectedNode}
               nodeDragging={p.nodeDragging}
               keyboardUp={p.keyboardUp}
-              directGenId={p.directGenId}
+              directGenIds={p.directGenIds}
               runFeedback={p.runFeedback}
               showMediaInfo={p.showMediaInfo}
               hasAnyNodes={p.nodes.length > 0}
@@ -320,7 +320,7 @@ export function AppCanvasWorkspace(p: AppCanvasWorkspaceProps) {
             selectedReferences={view.selectedReferences}
             nodes={p.nodes}
             inputsByNodeId={view.inputsByNodeId}
-            genBusyId={p.genBusyId}
+            genBusyIds={p.genBusyIds}
             runFeedback={p.runFeedback}
             updateNode={p.onUpdateNode}
             deleteNodes={p.deleteNodes}

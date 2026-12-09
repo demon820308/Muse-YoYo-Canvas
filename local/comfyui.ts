@@ -400,7 +400,7 @@ export async function uploadComfyFile(
   if (!(await file.exists())) {
     throw new Error(`参考文件不存在：${filePath}`);
   }
-  const uploadName = filename || basename(filePath);
+  const uploadName = filename || `${crypto.randomUUID().slice(0, 8)}_${basename(filePath)}`;
   const form = new FormData();
   form.append("image", file, uploadName);
   form.append("overwrite", "true");

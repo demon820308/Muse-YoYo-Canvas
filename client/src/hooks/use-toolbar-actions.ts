@@ -28,8 +28,8 @@ export function useToolbarActions(opts: {
   setInfoNode: (n: CanvasNode | null) => void;
   setEditorDialog: (d: EditorDialogState) => void;
   setPanelFlash: (v: boolean) => void;
-  setGenBusyId: (id: string | null) => void;
-  setDirectGenId: (id: string | null) => void;
+  markGenBusy: (id: string, busy: boolean) => void;
+  markDirectGen: (id: string, busy: boolean) => void;
   showToast: (msg: string) => void;
   updateSelectedIds: (next: Set<string>) => void;
   deleteNodes: (ids: Set<string>) => void;
@@ -66,8 +66,8 @@ export function useToolbarActions(opts: {
     setInfoNode,
     setEditorDialog,
     setPanelFlash,
-    setGenBusyId,
-    setDirectGenId,
+    markGenBusy,
+    markDirectGen,
     showToast,
     updateSelectedIds,
     deleteNodes,
@@ -94,7 +94,7 @@ export function useToolbarActions(opts: {
       onDone: (res: T) => string,
     ) => {
       setEditorDialog(null);
-      setGenBusyId(node.id);
+      markGenBusy(node.id, true);
       try {
         const res = await task();
         if (res.status === "done") showToast(onDone(res));
@@ -102,11 +102,11 @@ export function useToolbarActions(opts: {
       } catch {
         showToast(`${label}请求失败，请稍后重试`);
       } finally {
-        setGenBusyId(null);
+        markGenBusy(node.id, false);
         void refreshGraphFromServer();
       }
     },
-    [refreshGraphFromServer, setEditorDialog, setGenBusyId, showToast],
+    [markGenBusy, refreshGraphFromServer, setEditorDialog, showToast],
   );
 
   const toolbarHandlers: ToolbarHandlers = {
@@ -149,8 +149,8 @@ export function useToolbarActions(opts: {
       if (!gen) return;
       void (async () => {
         await flushSave();
-        setGenBusyId(gen.id);
-        setDirectGenId(gen.id);
+        markGenBusy(gen.id, true);
+        markDirectGen(gen.id, true);
         try {
           const res = await api.generateImage({ projectId: gen.projectId, nodeId: gen.id });
           if (res.status === "done") showToast("生成完成");
@@ -159,8 +159,8 @@ export function useToolbarActions(opts: {
         } catch {
           showToast("生成请求失败，请稍后重试");
         } finally {
-          setGenBusyId(null);
-          setDirectGenId(null);
+          markGenBusy(gen.id, false);
+          markDirectGen(gen.id, false);
           void refreshGraphFromServer();
         }
       })();
@@ -234,7 +234,7 @@ export function useToolbarActions(opts: {
         await flushSave();
         inFlightRunsRef.current.add(tool.id);
         beginRunFeedback(tool.id, "reverse:concise");
-        setGenBusyId(tool.id);
+        markGenBusy(tool.id, true);
         try {
           const res = await api.runToolNode({
             projectId: pid,
@@ -259,7 +259,7 @@ export function useToolbarActions(opts: {
           settleRunFeedback(tool.id, "failed");
           inFlightRunsRef.current.delete(tool.id);
         } finally {
-          setGenBusyId(null);
+          markGenBusy(tool.id, false);
           void refreshGraphFromServer();
         }
       })();
@@ -292,7 +292,7 @@ export function useToolbarActions(opts: {
         showToast(`请选择${NODE_TYPE_LABEL[node.type]}文件`);
         return;
       }
-      setGenBusyId(node.id);
+      markGenBusy(node.id, true);
       try {
         const { dataBase64, mimeType } = await fileToBase64(file);
         const res = await api.replaceNodeMedia({
@@ -314,10 +314,10 @@ export function useToolbarActions(opts: {
       } catch {
         showToast("替换失败，请稍后重试");
       } finally {
-        setGenBusyId(null);
+        markGenBusy(node.id, false);
       }
     },
-    [nodesRef, refreshGraphFromServer, setGenBusyId, setNodes, showToast, toolbarUploadTargetRef],
+    [markGenBusy, nodesRef, refreshGraphFromServer, setNodes, showToast, toolbarUploadTargetRef],
   );
 
   const handleCropConfirm = useCallback(
@@ -350,7 +350,7 @@ export function useToolbarActions(opts: {
       const gen = createGeneratorNode(node, prompt, `${node.title || "图片"} · 换角度`);
       if (!gen) return;
       await flushSave();
-      setGenBusyId(gen.id);
+      markGenBusy(gen.id, true);
       try {
         const res = await api.generateImage({ projectId: gen.projectId, nodeId: gen.id });
         if (res.status === "working") showToast("换角度已开始后台生成，完成后结果会自动上板");
@@ -359,11 +359,11 @@ export function useToolbarActions(opts: {
       } catch {
         showToast("换角度请求失败，请稍后重试");
       } finally {
-        setGenBusyId(null);
+        markGenBusy(gen.id, false);
         void refreshGraphFromServer();
       }
     },
-    [createGeneratorNode, flushSave, refreshGraphFromServer, setEditorDialog, setGenBusyId, showToast],
+    [createGeneratorNode, flushSave, markGenBusy, refreshGraphFromServer, setEditorDialog, showToast],
   );
 
   const handleMaskConfirm = useCallback(
@@ -371,7 +371,7 @@ export function useToolbarActions(opts: {
       setEditorDialog(null);
       const pid = projectIdRef.current;
       if (!pid) return;
-      setGenBusyId(maskNode.id);
+      markGenBusy(maskNode.id, true);
       try {
         await flushSave();
         const maskBase64 = payload.maskDataUrl.replace(/^data:image\/png;base64,/, "");
@@ -407,11 +407,11 @@ export function useToolbarActions(opts: {
       } catch {
         showToast("保存蒙版失败，请稍后重试");
       } finally {
-        setGenBusyId(null);
+        markGenBusy(maskNode.id, false);
         void refreshGraphFromServer();
       }
     },
-    [flushSave, nodesRef, projectIdRef, refreshGraphFromServer, setEditorDialog, setGenBusyId, setNodes, showToast, updateNode],
+    [flushSave, markGenBusy, nodesRef, projectIdRef, refreshGraphFromServer, setEditorDialog, setNodes, showToast, updateNode],
   );
 
   return {

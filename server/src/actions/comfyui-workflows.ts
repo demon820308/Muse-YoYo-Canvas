@@ -705,6 +705,7 @@ function startComfyPoll(opts: {
             }
           }
           await markFailed(db, nodeId, errText);
+          ctx.invalidateQueries();
           return;
         }
 
@@ -717,12 +718,14 @@ function startComfyPoll(opts: {
         );
         if (collected.length === 0) {
           await markFailed(db, nodeId, "工作流已完成，但未检测到任何保存或预览输出节点的结果");
+          ctx.invalidateQueries();
           return;
         }
 
         const proj = await getProjectRow(db, cur.projectId);
         if (!proj) {
           await markFailed(db, nodeId, "项目不存在");
+          ctx.invalidateQueries();
           return;
         }
         const projDir = expandHome(proj.workspaceDir);
@@ -824,16 +827,20 @@ function startComfyPoll(opts: {
 
         if (landedCount === 0) {
           await markFailed(db, nodeId, lastErr ?? "工作流未产出可用的结果文件");
+          ctx.invalidateQueries();
           return;
         }
+        ctx.invalidateQueries();
         return;
       }
 
       await markFailed(db, nodeId, "工作流执行超时（超过 1 小时未完成）");
+      ctx.invalidateQueries();
     } catch (err) {
       if (!ac.signal.aborted) {
         const msg = err instanceof Error ? err.message : String(err);
         await markFailed(db, nodeId, `工作流轮询异常：${msg}`).catch(() => {});
+        ctx.invalidateQueries();
       }
     } finally {
       if (activePolls.get(nodeId) === ac) activePolls.delete(nodeId);
@@ -1211,6 +1218,10 @@ export const WorkflowActions = {
       }
 
       const enabledOutputIds = resolveEnabledOutputIds(wf.outputs ?? [], cfg.enabledOutputs);
+
+      if (node.genStatus === "working" && node.genTaskId?.startsWith("comfyui:")) {
+        await stopComfyNodeTask(node);
+      }
 
       await markWorking(db, node.id, { genKind: "tool" });
 
