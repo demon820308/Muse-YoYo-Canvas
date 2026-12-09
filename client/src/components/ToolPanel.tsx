@@ -26,7 +26,12 @@ import {
   type ReferenceInfo,
   type ToolNodeType,
 } from "../types";
-import { buildVideoRelayPreviewPrompt, isToolNodeType } from "../node-utils";
+import {
+  buildVideoRelayPreviewPrompt,
+  collectVideoRelayPromptInput,
+  isToolNodeType,
+  parseVideoRelayConfig,
+} from "../node-utils";
 import {
   readToolOptions,
   writeToolOptions,
@@ -54,11 +59,11 @@ const TOOL_HELP: Record<
   "video-relay": {
     title: "视频接力",
     steps: [
-      "把视频节点连到左边",
-      "可选填写续接提示词与时长，点击「开始接力」",
-      "自动抽取尾帧并生成续接视频片段，结果出现在右侧",
+      "把视频节点连到左边（可调节尾帧倒推秒数并实时预览尾帧）",
+      "可选点「AI 续写」自动生成续接提示词，或手写/留空自动延续",
+      "可直接点「开始接力(Muse)」，或连入「ComfyUI工作流」自动提取尾帧并注入提示词",
     ],
-    note: "留空提示词时会自动参考原视频提示词生成默认续接提示词",
+    note: "留空提示词时会自动延续原视频画面与声音线索；产出续接视频后可一键去重帧拼接",
   },
   "video-compose": {
     title: "视频配乐",
@@ -95,6 +100,15 @@ const TOOL_HELP: Record<
       "从右侧拖出或接入「图片」节点（换装/换脸可再连参考图），选择模式后生成",
     ],
     note: "只保存遮罩层本身，可随时点「编辑蒙版」无损修改笔画、颜色或反选",
+  },
+  "llm-prompt": {
+    title: "AI 提示词（复用 YoYo Agent 模型）",
+    steps: [
+      "左边可连入图片/视频（看图反推）或文本节点（扩写润色），也可直接写指令",
+      "选择模式（反推 / 扩写 / 三视图 / 技能或自定义）后点「生成提示词」",
+      "完成后会在右侧自动生成一条或多条文本卡片，可直接连线给生图/工作流节点",
+    ],
+    note: "直接复用右侧 YoYo Agent 里配置的模型与 API Key，无需重复配置",
   },
 };
 
@@ -232,10 +246,16 @@ export function ToolPanel({
       )}
 
       {node.type === "video-relay" ? (() => {
-        const preview = buildVideoRelayPreviewPrompt(
-          node,
-          references.map((r) => r.node),
-        );
+        const videoInput = references.find((r) => r.node.type === "video")?.node;
+        const { wrapPrompt, noDialogue } = parseVideoRelayConfig(node.content);
+        const preview = videoInput
+          ? buildVideoRelayPreviewPrompt(
+              collectVideoRelayPromptInput(node, references.map((r) => r.node)),
+              videoInput.prompt ?? "",
+              wrapPrompt,
+              noDialogue,
+            )
+          : null;
         return (
           <div className="mt-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-2">
             <div className="mb-1 flex items-center gap-2">

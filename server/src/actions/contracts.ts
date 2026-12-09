@@ -23,7 +23,9 @@ export const nodeType = z.enum([
   "video-compose",
   "prompt-reverse",
   "image-mask",
+  "llm-prompt",
   "sticky-note",
+  "workflow",
 ]);
 
 /** The tool node types. */
@@ -34,6 +36,7 @@ export const TOOL_TYPES = new Set<string>([
   "video-compose",
   "prompt-reverse",
   "image-mask",
+  "llm-prompt",
 ]);
 
 export const nodeStatus = z.enum(["idle", "loading", "success", "error"]);

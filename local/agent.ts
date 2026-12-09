@@ -4,8 +4,8 @@
 //   - 连接测试（POST /agent/test）
 //   - Muse 桥异步轮次管理（POST /agent/chat + GET /agent/turn）
 
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   createBridgeJob,
@@ -17,6 +17,7 @@ import { atomicWriteFileSync } from "./atomic-write";
 import { getDataDir } from "./config";
 import { readBlobBytes } from "./blobs";
 import { effectiveProfiles } from "./bridge-profiles";
+import { BUILTIN_AGENT_SKILLS } from "./builtin-skills";
 export type AgentProvider = "muse" | "openai" | "anthropic";
 
 export type AgentProfile = {
@@ -56,10 +57,13 @@ export type AgentOperation =
         | "video-relay"
         | "audio-extract"
         | "video-compose"
-        | "prompt-reverse";
+        | "prompt-reverse"
+        | "workflow"
+        | "llm-prompt"
+        | "image-mask";
       title?: string;
       prompt?: string;
-      content?: string;
+      content?: string | Record<string, unknown>;
       genRatio?: string;
       genDuration?: number;
       genMode?: "image" | "video" | "audio" | "text";
@@ -81,7 +85,7 @@ export type AgentOperation =
       nodeId: string;
       title?: string;
       prompt?: string;
-      content?: string;
+      content?: string | Record<string, unknown>;
       genRatio?: string;
       genDuration?: number;
     }
@@ -286,7 +290,7 @@ export function buildAgentSystemPrompt(): string {
     '  "reply": "用简洁自然的中文回答用户，并说明你做了什么操作（如仅回答问题，operations 传空数组 []）",',
     '  "operations": [',
     "    // 可选动作列表：",
-    '    // 1. 创建节点: { "op": "create_node", "tempId": "n1", "type": "text|image|video|audio|config|sticky-note|video-frames|video-relay|audio-extract|video-compose|prompt-reverse", "title": "节点标题", "prompt": "生成提示词", "content": "文本内容(仅text/sticky-note)", "genRatio": "16:9|9:16|1:1|3:2|2:3|4:3|3:4|21:9", "genDuration": 5, "nearNodeId": "可选参考位置节点id" }',
+    '    // 1. 创建节点: { "op": "create_node", "tempId": "n1", "type": "text|image|video|audio|config|sticky-note|video-frames|video-relay|audio-extract|video-compose|prompt-reverse|workflow|llm-prompt|image-mask", "title": "节点标题", "prompt": "生成提示词", "content": "文本内容(或workflow JSON字符串)", "genRatio": "16:9|9:16|1:1|3:2|2:3|4:3|3:4|21:9", "genDuration": 5, "nearNodeId": "可选参考位置节点id" }',
     '    // 2. 插入资产库里的资产到画布: { "op": "insert_asset", "tempId": "a1", "assetId": "资产id", "title": "可选显示标题", "nearNodeId": "可选参考位置节点id" }',
     '    // 3. 修改节点: { "op": "update_node", "nodeId": "已有节点id", "title": "可选", "prompt": "可选", "content": "可选", "genRatio": "可选", "genDuration": 5 }',
     '    // 4. 删除节点: { "op": "delete_node", "nodeId": "已有节点id" }',
@@ -300,10 +304,11 @@ export function buildAgentSystemPrompt(): string {
     "",
     "规则：",
     "1. 只有用户明确要求生成、运行或出图/出视频时，才附带 trigger_generate；如果只是让写提示词或搭工作流，只建节点和连线即可。",
-    "2. 连线方向：参考图/参考视频/文本提示词节点作为 source，连向目标 image/video/audio/tool 节点（target）。当有多个参考图（如 图1、图2）时，按用户提到的顺序依次 connect 到目标节点。",
+    "2. 连线方向：参考图/参考视频/文本提示词节点作为 source，连向目标 image/video/audio/tool/workflow 节点（target）。当有多个参考图（如 图1、图2）时，按用户提到的顺序依次 connect 到目标节点。",
     "3. 当用户消息里出现 @[asset:<assetId>:<名称>] 或提到资产库里的资产时，先检查上下文里当前画布是否已有对应媒体节点；若没有，使用 insert_asset 把对应 assetId 插入画布并赋予 tempId，再 connect 到目标生成节点。",
     "4. 引用已有节点时，必须使用上下文里提供的精确 id；新建或插入节点在同一批需要被连线或触发生成时，用 tempId（如 n1, a1）指代。",
     "5. prompt 字段请写可直接用于 AI 生图/生视频的高质量描述词（如引用多个参考图，可在提示词中用“图1”“图2”对应角色/元素）；同时在 reply 里简明列出你生成或修改后的新提示词全文，方便用户在对话中直接查看。",
+    '6. 创建或更新 workflow（ComfyUI工作流）节点时，先参考上下文中的【可用 ComfyUI 工作流】挑选 workflowId 与端口，并将 content 写成 JSON 字符串（如 {"workflowId":"...","bindings":{},"values":{},"enabledOutputs":[]}）；llm-prompt 用于提示词润色/改写，image-mask 用于局部涂抹重绘；批量建节点建议间隔 400px 避免卡片重叠。',
   ].join("\n");
 }
 
@@ -489,6 +494,26 @@ function loadVisionImages(
   return out;
 }
 
+function loadUploadedVisionImages(
+  uploads?: { name?: string; mimeType?: string; data?: string }[],
+): VisionImage[] {
+  if (!Array.isArray(uploads) || uploads.length === 0) return [];
+  const out: VisionImage[] = [];
+  for (const item of uploads.slice(0, 4)) {
+    const data = typeof item?.data === "string" ? item.data.trim() : "";
+    const mime = (item?.mimeType ?? "image/png").split(";")[0]?.trim().toLowerCase() ?? "";
+    if (!data || !ALLOWED_VISION_MIMES.has(mime)) continue;
+    const rawBytes = Buffer.from(data, "base64");
+    if (rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_VISION_BYTES) continue;
+    out.push({
+      label: item?.name || "上传图片",
+      mimeType: mime,
+      base64: data,
+    });
+  }
+  return out;
+}
+
 function buildOpenAiPayloadMessages(
   system: string,
   messages: { role: "user" | "assistant"; content: string }[],
@@ -541,6 +566,74 @@ function buildAnthropicPayloadMessages(
 
 function sseLine(event: string, data: unknown): Uint8Array {
   return new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+export async function callAgentLlm(params: {
+  systemPrompt: string;
+  userText: string;
+  images?: Array<{ label?: string; mimeType: string; base64: string }>;
+  profileId?: string | null;
+  skillNames?: string[];
+  timeoutMs?: number;
+}): Promise<string> {
+  const cfg = loadConfig();
+  const allProfiles = getAllProfiles(cfg);
+  const rawPid = (params.profileId ?? "").trim();
+  const [basePid, overrideModel] = rawPid.includes("::")
+    ? (rawPid.split("::", 2) as [string, string])
+    : [rawPid, ""];
+  let profile =
+    (basePid ? allProfiles.find((p) => p.id === basePid) : undefined) ??
+    allProfiles.find((p) => p.id === cfg.activeProfileId) ??
+    allProfiles.find((p) => p.provider !== "muse" && p.apiKey.trim());
+  if (!profile || profile.provider === "muse") {
+    profile = allProfiles.find((p) => p.provider !== "muse" && p.apiKey.trim());
+  }
+  if (!profile || profile.provider === "muse") {
+    throw new Error(
+      "AI 提示词与 AI 续写需要已配置 API Key 的 OpenAI / Anthropic 模型，请在右侧「YoYo Agent」设置中添加并启用模型。",
+    );
+  }
+  const effectiveProfile: AgentProfile = overrideModel
+    ? { ...profile, model: overrideModel }
+    : profile;
+
+  let system = params.systemPrompt;
+  const requestedSkills = (params.skillNames ?? []).filter(Boolean);
+  if (requestedSkills.length > 0) {
+    const skills = loadSkills();
+    const matched = requestedSkills
+      .map((slug) => skills.find((s) => s.slug === slug))
+      .filter((s): s is StoredAgentSkill => Boolean(s));
+    if (matched.length > 0) {
+      system +=
+        "\n\n## Active Skill Packs\n" +
+        matched.map((s) => `### /${s.slug} (${s.name})\n${s.instructions || s.defaultPrompt}`).join("\n\n");
+    }
+  }
+
+  const visionImages: VisionImage[] = (params.images ?? []).map((img, i) => ({
+    label: img.label || `参考图 ${i + 1}`,
+    mimeType: img.mimeType,
+    base64: img.base64,
+  }));
+  const msgs: Array<{ role: "user" | "assistant"; content: string }> = [
+    { role: "user", content: params.userText },
+  ];
+  const timeoutMs = params.timeoutMs ?? 90_000;
+
+  if (effectiveProfile.provider === "anthropic") {
+    const payloadMsgs = buildAnthropicPayloadMessages(msgs, visionImages) as Array<{
+      role: "user" | "assistant";
+      content: any;
+    }>;
+    return (await callAnthropicChat(effectiveProfile, system, payloadMsgs, 16384, timeoutMs, true)).trim();
+  }
+  const payloadMsgs = buildOpenAiPayloadMessages(system, msgs, visionImages).slice(1) as Array<{
+    role: "user" | "assistant";
+    content: any;
+  }>;
+  return (await callOpenAiChat(effectiveProfile, system, payloadMsgs, 16384, timeoutMs)).trim();
 }
 
 async function streamVisionChat(
@@ -825,6 +918,7 @@ export type StoredAgentSkill = {
   defaultPrompt: string;
   instructions: string;
   enabled: boolean;
+  builtin?: boolean;
   updatedAt: number;
 };
 
@@ -841,7 +935,247 @@ function normalizeSlug(raw: string): string {
     .slice(0, 48);
 }
 
-function loadSkills(): StoredAgentSkill[] {
+function parseSkillMarkdown(
+  rawText: string,
+  fallbackName: string,
+): { slug: string; name: string; description: string; instructions: string } {
+  let rawName = fallbackName.trim();
+  let description = "";
+  let body = rawText.trim();
+
+  if (body.startsWith("---")) {
+    const endIdx = body.indexOf("\n---", 3);
+    if (endIdx !== -1) {
+      const fm = body.slice(3, endIdx);
+      body = body.slice(endIdx + 4).trim();
+      for (const line of fm.split(/\r?\n/)) {
+        const colon = line.indexOf(":");
+        if (colon === -1) continue;
+        const k = line.slice(0, colon).trim().toLowerCase();
+        const v = line
+          .slice(colon + 1)
+          .trim()
+          .replace(/^["']|["']$/g, "");
+        if (k === "name" && v) rawName = v;
+        else if (k === "description" && v) description = v;
+      }
+    }
+  }
+
+  if (!description) {
+    for (const line of body.split(/\r?\n/)) {
+      const clean = line.trim().replace(/^#+\s*/, "").trim();
+      if (clean) {
+        description = clean.slice(0, 200);
+        break;
+      }
+    }
+  }
+
+  const slug = normalizeSlug(rawName) || "imported-skill";
+  return {
+    slug,
+    name: rawName.slice(0, 64) || slug,
+    description: description.slice(0, 512),
+    instructions: body,
+  };
+}
+
+function upsertImportedSkill(parsed: {
+  slug: string;
+  name: string;
+  description: string;
+  instructions: string;
+}): StoredAgentSkill {
+  const skills = loadSkills();
+  const existing = skills.find((s) => s.slug === parsed.slug);
+  if (existing?.builtin) {
+    throw new Error(`内置技能 $${parsed.slug} 不可覆盖`);
+  }
+  const saved: StoredAgentSkill = {
+    id: existing?.id ?? `skill-${randomUUID().slice(0, 8)}`,
+    slug: parsed.slug,
+    name: parsed.name,
+    description: parsed.description,
+    defaultPrompt: existing?.defaultPrompt || `请使用 $${parsed.slug} 处理当前需求`,
+    instructions: parsed.instructions,
+    enabled: existing?.enabled ?? true,
+    updatedAt: Date.now(),
+  };
+  const next = existing
+    ? skills.map((s) => (s.id === saved.id ? saved : s))
+    : [saved, ...skills];
+  saveSkills(next);
+  return saved;
+}
+
+function importLocalSkillsFromPath(rawPath: string): StoredAgentSkill[] {
+  const clean = rawPath.trim().replace(/^["']|["']$/g, "");
+  if (!clean) throw new Error("请输入本地目录或 SKILL.md 文件路径");
+  const target = resolve(clean);
+  if (!existsSync(target)) throw new Error(`本地路径不存在：${clean}`);
+
+  const upsertFile = (skillFile: string, fallbackName: string): StoredAgentSkill => {
+    const text = readFileSync(skillFile, "utf8");
+    const parsed = parseSkillMarkdown(text, fallbackName);
+    const refsDir = join(resolve(skillFile, ".."), "references");
+    if (existsSync(refsDir) && statSync(refsDir).isDirectory()) {
+      const refBlocks: string[] = [];
+      for (const entry of readdirSync(refsDir).sort()) {
+        const rf = join(refsDir, entry);
+        const st = statSync(rf);
+        if (!st.isFile() || st.size > 512 * 1024) continue;
+        const ext = extname(entry).toLowerCase();
+        if (ext !== ".md" && ext !== ".txt") continue;
+        const rt = readFileSync(rf, "utf8").trim();
+        if (rt) refBlocks.push(`### Reference: references/${entry}\n${rt}`);
+      }
+      if (refBlocks.length > 0) {
+        parsed.instructions = `${parsed.instructions}\n\n---\n${refBlocks.join("\n\n---\n")}`;
+      }
+    }
+    return upsertImportedSkill(parsed);
+  };
+
+  const st = statSync(target);
+  if (st.isFile()) {
+    if (extname(target).toLowerCase() !== ".md") {
+      throw new Error("请选择 .md 技能文件或包含 SKILL.md 的目录");
+    }
+    if (st.size > 512 * 1024) throw new Error("SKILL.md 文件过大 (>512KB)");
+    const fb =
+      basename(target).toLowerCase() === "skill.md"
+        ? basename(resolve(target, ".."))
+        : basename(target, extname(target));
+    return [upsertFile(target, fb)];
+  }
+  if (!st.isDirectory()) throw new Error(`无效的本地路径：${clean}`);
+
+  const ignored = new Set([".git", "node_modules", "__pycache__", ".venv"]);
+  const imported: StoredAgentSkill[] = [];
+  const walk = (dir: string) => {
+    if (imported.length >= 20) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    )) {
+      if (imported.length >= 20) return;
+      if (entry.isDirectory()) {
+        if (!ignored.has(entry.name) && !entry.name.startsWith(".")) {
+          walk(join(dir, entry.name));
+        }
+      } else if (entry.isFile() && entry.name.toLowerCase() === "skill.md") {
+        const full = join(dir, entry.name);
+        if (statSync(full).size > 512 * 1024) continue;
+        const fb = dir === target ? basename(target) : basename(dir);
+        imported.push(upsertFile(full, fb));
+      }
+    }
+  };
+  walk(target);
+  if (imported.length === 0) {
+    throw new Error("在该目录下未找到任何 SKILL.md 文件");
+  }
+  return imported;
+}
+
+async function importGithubSkillsFromUrl(rawUrl: string): Promise<StoredAgentSkill[]> {
+  const url = rawUrl.trim();
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new Error("请输入有效的 GitHub 链接");
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    throw new Error("仅支持 http/https 链接");
+  }
+  const host = u.hostname.toLowerCase();
+  const segs = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+  const headers = { "User-Agent": "YoYo-Canvas-Agent" };
+
+  if (host === "raw.githubusercontent.com" && segs.length >= 4) {
+    const resp = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) });
+    if (!resp.ok) throw new Error(`下载失败 (HTTP ${resp.status})`);
+    const text = await resp.text();
+    if (text.length > 512 * 1024) throw new Error("SKILL.md 文件过大 (>512KB)");
+    const last = segs[segs.length - 1] ?? "skill";
+    const fb =
+      last.toLowerCase() === "skill.md"
+        ? (segs[segs.length - 2] ?? "skill")
+        : last.replace(/\.[^.]+$/, "");
+    return [upsertImportedSkill(parseSkillMarkdown(text, fb))];
+  }
+
+  if ((host !== "github.com" && host !== "www.github.com") || segs.length < 2) {
+    throw new Error("请输入有效的 GitHub 仓库、目录或 SKILL.md 文件地址");
+  }
+  const owner = segs[0]!;
+  const repo = segs[1]!.replace(/\.git$/i, "");
+
+  if (segs.length >= 5 && segs[2] === "blob") {
+    const branch = segs[3]!;
+    const fpath = segs.slice(4).join("/");
+    const rawTarget = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${fpath}`;
+    const resp = await fetch(rawTarget, { headers, signal: AbortSignal.timeout(20_000) });
+    if (!resp.ok) throw new Error(`下载失败 (HTTP ${resp.status})`);
+    const text = await resp.text();
+    if (text.length > 512 * 1024) throw new Error("SKILL.md 文件过大 (>512KB)");
+    const last = segs[segs.length - 1] ?? repo;
+    const fb =
+      last.toLowerCase() === "skill.md" && segs.length >= 6
+        ? (segs[segs.length - 2] ?? repo)
+        : last.replace(/\.[^.]+$/, "");
+    return [upsertImportedSkill(parseSkillMarkdown(text, fb))];
+  }
+
+  const branch = segs.length >= 4 && segs[2] === "tree" ? segs[3]! : "HEAD";
+  const subpath = segs.length >= 5 && segs[2] === "tree" ? segs.slice(4).join("/") : "";
+
+  const treeUrl = `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
+  const treeResp = await fetch(treeUrl, { headers, signal: AbortSignal.timeout(25_000) });
+  if (!treeResp.ok) {
+    throw new Error(`读取 GitHub 仓库目录失败 (HTTP ${treeResp.status})，请直接粘贴 SKILL.md 文件链接`);
+  }
+  const treeData = (await treeResp.json()) as {
+    sha?: string;
+    tree?: Array<{ path?: string; type?: string; size?: number }>;
+  };
+  const prefix = subpath ? `${subpath}/` : "";
+  const ref = branch === "HEAD" ? (treeData.sha || "main") : branch;
+  const candidates = (treeData.tree ?? [])
+    .filter(
+      (item) =>
+        item.type === "blob" &&
+        typeof item.path === "string" &&
+        item.path.toLowerCase().endsWith("skill.md") &&
+        (!prefix || item.path.startsWith(prefix) || item.path === subpath) &&
+        (item.size ?? 0) <= 512 * 1024,
+    )
+    .slice(0, 20);
+
+  if (candidates.length === 0) {
+    throw new Error("在该 GitHub 仓库/目录下未找到任何 SKILL.md 文件");
+  }
+
+  const imported: StoredAgentSkill[] = [];
+  for (const item of candidates) {
+    const filePath = item.path!;
+    const rawTarget = `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${filePath}`;
+    const r = await fetch(rawTarget, { headers, signal: AbortSignal.timeout(20_000) });
+    if (!r.ok) continue;
+    const text = await r.text();
+    const parts = filePath.split("/");
+    const fb = parts.length >= 2 ? parts[parts.length - 2]! : repo;
+    imported.push(upsertImportedSkill(parseSkillMarkdown(text, fb)));
+  }
+  if (imported.length === 0) {
+    throw new Error("下载 SKILL.md 文件失败");
+  }
+  return imported;
+}
+
+export function loadSkills(): StoredAgentSkill[] {
+  let userSkills: StoredAgentSkill[] = [];
   try {
     const p = skillsPath();
     if (existsSync(p)) {
@@ -849,7 +1183,7 @@ function loadSkills(): StoredAgentSkill[] {
         skills?: unknown;
       };
       if (Array.isArray(raw.skills)) {
-        return raw.skills.filter(
+        userSkills = raw.skills.filter(
           (s): s is StoredAgentSkill =>
             Boolean(s && typeof s.id === "string" && typeof s.slug === "string"),
         );
@@ -858,7 +1192,19 @@ function loadSkills(): StoredAgentSkill[] {
   } catch {
     // ignore corrupt skills file
   }
-  return [];
+
+  const builtins = BUILTIN_AGENT_SKILLS.map((b) => {
+    const saved = userSkills.find((s) => s.id === b.id || s.slug === b.slug);
+    return saved
+      ? { ...b, enabled: saved.enabled, updatedAt: saved.updatedAt }
+      : b;
+  });
+  const builtinIds = new Set(BUILTIN_AGENT_SKILLS.map((b) => b.id));
+  const builtinSlugs = new Set(BUILTIN_AGENT_SKILLS.map((b) => b.slug));
+  const custom = userSkills.filter(
+    (s) => !builtinIds.has(s.id) && !builtinSlugs.has(s.slug),
+  );
+  return [...builtins, ...custom];
 }
 
 function saveSkills(skills: StoredAgentSkill[]): void {
@@ -1131,6 +1477,8 @@ export async function handleAgent(
           messages?: { role: "user" | "assistant"; content: string }[];
           canvasContext?: string;
           imageRefs?: { label?: string; mediaUrl?: string }[];
+          uploadedImages?: { name?: string; mimeType?: string; data?: string }[];
+          uploadedTexts?: { name?: string; content?: string }[];
           stream?: boolean;
         }
       | null;
@@ -1158,9 +1506,20 @@ export async function handleAgent(
         : "";
 
     const systemPrompt = `${buildAgentSystemPrompt()}${skillSection}`;
-    const contextBlock = body?.canvasContext
-      ? `\n\n【当前画布实时状态】\n${body.canvasContext}`
-      : "";
+    const uploadedDocNotes = Array.isArray(body?.uploadedTexts)
+      ? body.uploadedTexts
+          .slice(0, 6)
+          .filter((d) => d && typeof d.content === "string" && d.content.trim())
+          .map((d) => `附加文档「${(d.name || "文档").slice(0, 80)}」：\n\`\`\`\n${d.content!.slice(0, 24000)}\n\`\`\``)
+      : [];
+    const contextParts: string[] = [];
+    if (body?.canvasContext) {
+      contextParts.push(`【当前画布实时状态】\n${body.canvasContext}`);
+    }
+    if (uploadedDocNotes.length > 0) {
+      contextParts.push(`【用户上传的参考文档/工作流】\n${uploadedDocNotes.join("\n\n")}`);
+    }
+    const contextBlock = contextParts.length > 0 ? `\n\n${contextParts.join("\n\n")}` : "";
 
     if (profile.provider === "muse") {
       if (effectiveProfiles().profiles.length === 0) {
@@ -1202,7 +1561,10 @@ export async function handleAgent(
           ? { role: m.role, content: `${m.content}${contextBlock}` }
           : m,
       );
-      const images = loadVisionImages(body?.imageRefs);
+      const images = [
+        ...loadVisionImages(body?.imageRefs),
+        ...loadUploadedVisionImages(body?.uploadedImages),
+      ].slice(0, 4);
       if (body?.stream) {
         return await streamVisionChat(
           profile,
@@ -1368,6 +1730,7 @@ export async function handleAgent(
 
     const skills = loadSkills();
     const existing = body.id ? skills.find((s) => s.id === body.id) : undefined;
+    if (existing?.builtin) return json({ error: "内置技能不可修改" }, 400);
     const conflict = skills.find((s) => s.slug === slug && s.id !== existing?.id);
     if (conflict) return json({ error: `Skill 标识 $${slug} 已存在` }, 400);
 
@@ -1407,9 +1770,38 @@ export async function handleAgent(
   if (req.method === "POST" && path === "/agent/skills/delete") {
     const body = (await req.json().catch(() => null)) as { id?: string } | null;
     if (!body?.id) return json({ error: "缺少 id" }, 400);
+    if (BUILTIN_AGENT_SKILLS.some((b) => b.id === body.id)) {
+      return json({ error: "内置技能不可删除" }, 400);
+    }
     const next = loadSkills().filter((s) => s.id !== body.id);
     saveSkills(next);
     return json({ ok: true, skills: next });
+  }
+
+  if (req.method === "POST" && path === "/agent/skills/import-local") {
+    const body = (await req.json().catch(() => null)) as { path?: string } | null;
+    try {
+      const imported = importLocalSkillsFromPath(body?.path ?? "");
+      return json({ ok: true, count: imported.length, skills: loadSkills() });
+    } catch (err) {
+      return json(
+        { ok: false, error: err instanceof Error ? err.message : "本地导入失败" },
+        400,
+      );
+    }
+  }
+
+  if (req.method === "POST" && path === "/agent/skills/import-github") {
+    const body = (await req.json().catch(() => null)) as { url?: string } | null;
+    try {
+      const imported = await importGithubSkillsFromUrl(body?.url ?? "");
+      return json({ ok: true, count: imported.length, skills: loadSkills() });
+    } catch (err) {
+      return json(
+        { ok: false, error: err instanceof Error ? err.message : "GitHub 导入失败" },
+        400,
+      );
+    }
   }
 
   if (req.method === "POST" && path === "/agent/skills/extract") {

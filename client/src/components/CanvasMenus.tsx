@@ -243,6 +243,7 @@ const CREATE_ORDER: NodeType[] = [
   "video",
   "audio",
   "config",
+  "workflow",
   "group",
 ];
 
@@ -254,6 +255,7 @@ const TOOL_CREATE_TYPES: ToolNodeType[] = [
   "video-compose",
   "prompt-reverse",
   "image-mask",
+  "llm-prompt",
 ];
 
 export function NodeCreateMenu({
@@ -321,6 +323,7 @@ export type ConnectCreateType =
   | "video"
   | "audio"
   | "config"
+  | "workflow"
   | ToolNodeType;
 
 const CONNECT_OPTIONS: { type: ConnectCreateType; title: string }[] = [
@@ -329,6 +332,7 @@ const CONNECT_OPTIONS: { type: ConnectCreateType; title: string }[] = [
   { type: "video", title: "视频生成" },
   { type: "audio", title: "音频参" },
   { type: "config", title: "配置节点" },
+  { type: "workflow", title: "ComfyUI工作流" },
 ];
 
 export function ConnectionCreateMenu({

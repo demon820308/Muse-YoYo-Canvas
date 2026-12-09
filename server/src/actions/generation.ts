@@ -60,6 +60,8 @@
 // 注册段整段搬移：注册名、契约形状与 handler 行为不变，纯结构搬移
 
 import { cancelNodeBridgeJobs } from "./bridge-jobs";
+import { stopComfyNodeTask } from "./comfyui-workflows";
+import { getComfyProgress } from "../../../local/comfyui";
 import { defineAction, z, type Ctx } from "@hatch/space-sdk";
 import { Contracts } from "@space/privileged";
 import { and, asc, eq, inArray } from "drizzle-orm";
@@ -205,6 +207,12 @@ export const GenerationActions = {
           reverseMode: z
             .enum(["concise", "chinese", "detailed", "english", "grid"])
             .optional(),
+          relayAction: z.enum(["ai-prompt"]).optional(),
+          h3Format: z.boolean().optional(),
+          noDialogue: z.boolean().optional(),
+          videoEngine: z.enum(["muse", "comfyui"]).optional(),
+          workflowId: z.string().optional(),
+          llmProfileId: z.string().optional(),
         })
         .optional(),
     }),
@@ -304,6 +312,16 @@ export const GenerationActions = {
           genSize: z.string().nullable(),
           genDuration: z.number().nullable(),
           genError: z.string().nullable(),
+          progress: z
+            .object({
+              state: z.string(),
+              value: z.number(),
+              max: z.number(),
+              percent: z.number(),
+              node: z.string().nullable(),
+            })
+            .nullable()
+            .optional(),
         }),
       ),
     }),
@@ -317,23 +335,30 @@ export const GenerationActions = {
       const projectRows = await db.select().from(schema.projects);
       const names = new Map(projectRows.map((p) => [p.id, p.name]));
       return {
-        requests: rows.map((n) => ({
-          projectId: n.projectId,
-          projectName: names.get(n.projectId) ?? "",
-          nodeId: n.id,
-          nodeSeq: n.seq,
-          nodeTitle: n.title,
-          nodeType: n.type,
-          genKind: n.genKind,
-          genEngine: inferGenerationEngine(n),
-          genStatus: n.genStatus,
-          genStartedAt: n.genStartedAt ? n.genStartedAt.toISOString() : null,
-          prompt: (n.prompt || n.content).trim(),
-          genRatio: n.genRatio,
-          genSize: n.genSize,
-          genDuration: n.genDuration,
-          genError: n.genError,
-        })),
+        requests: rows.map((n) => {
+          const promptId = n.genTaskId?.startsWith("comfyui:")
+            ? n.genTaskId.slice("comfyui:".length)
+            : "";
+          const prog = promptId ? getComfyProgress(promptId) : null;
+          return {
+            projectId: n.projectId,
+            projectName: names.get(n.projectId) ?? "",
+            nodeId: n.id,
+            nodeSeq: n.seq,
+            nodeTitle: n.title,
+            nodeType: n.type,
+            genKind: n.genKind,
+            genEngine: inferGenerationEngine(n),
+            genStatus: n.genStatus,
+            genStartedAt: n.genStartedAt ? n.genStartedAt.toISOString() : null,
+            prompt: (n.prompt || n.content).trim(),
+            genRatio: n.genRatio,
+            genSize: n.genSize,
+            genDuration: n.genDuration,
+            genError: n.genError,
+            progress: prog,
+          };
+        }),
       };
     },
   }),
@@ -545,6 +570,7 @@ export const GenerationActions = {
           })
           .where(eq(schema.canvasNodes.id, node.id));
         await cancelNodeBridgeJobs(db, node.id);
+        await stopComfyNodeTask(node);
         ctx.invalidateQueries();
       }
       return { ok: true };

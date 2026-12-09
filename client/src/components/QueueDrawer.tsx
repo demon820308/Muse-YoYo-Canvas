@@ -64,6 +64,10 @@ const GEN_ENGINE_META: Record<
     label: "本地工具",
     cls: "bg-[var(--surface-3)] text-[var(--dim)]",
   },
+  comfyui: {
+    label: "ComfyUI",
+    cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
+  },
 };
 
 function GenEngineBadge({
@@ -99,35 +103,67 @@ function InFlightRow({
   onStopRequest: (projectId: string, nodeId: string) => void;
 }) {
   const working = r.genStatus === "working";
+  const prog = r.progress;
+  const statusText =
+    prog?.state === "running" && prog.percent > 0
+      ? `生成中 ${prog.percent}%`
+      : prog?.state === "queued"
+        ? "ComfyUI 排队中"
+        : working
+          ? "生成中"
+          : "排队中";
+  const cleanPrompt =
+    r.prompt && !r.prompt.trim().startsWith("{") ? stripChipTokens(r.prompt) : "";
   return (
     <li className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
-      <div className="flex items-center gap-2">
+      <div className="flex items-start gap-2">
         <span
-          className="h-2 w-2 shrink-0 animate-pulse rounded-full"
+          className="mt-1.5 h-2 w-2 shrink-0 animate-pulse rounded-full"
           style={{ background: working ? "var(--accent)" : "#f59e0b" }}
           aria-hidden="true"
         />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">
+        <span
+          className="min-w-0 flex-1 break-all text-sm font-medium leading-snug line-clamp-2"
+          title={`${r.nodeSeq != null ? `#${r.nodeSeq} - ` : ""}${r.nodeTitle || "未命名节点"}`}
+        >
           {r.nodeSeq != null ? `#${r.nodeSeq} - ` : ""}
           {r.nodeTitle || "未命名节点"}
         </span>
         <GenEngineBadge engine={r.genEngine} />
         <span className="shrink-0 text-[11px] text-[var(--dim)]">
-          {working ? "生成中" : "排队中"}
+          {statusText}
         </span>
       </div>
       <p className="mt-1 text-[11px] text-[var(--dim)]">
-        {showProject ? `${r.projectName} · ` : ""}
-        {NODE_TYPE_LABEL[r.nodeType]}
-        {r.genKind ? ` · ${r.genKind}` : ""}
+        {showProject && r.projectName ? `${r.projectName} · ` : ""}
+        {NODE_TYPE_LABEL[r.nodeType] ?? r.nodeType ?? "节点"}
+        {r.genKind && r.nodeType !== "workflow"
+          ? ` · ${({ image: "图片", video: "视频", audio: "音频", text: "文本", tool: "工作流" } as Record<string, string>)[r.genKind] ?? r.genKind}`
+          : ""}
         {r.genDuration ? ` · ${r.genDuration} 秒` : ""}
         {working && r.genStartedAt
           ? ` · 已生成 ${formatElapsed(nowMs - new Date(r.genStartedAt).getTime())}`
           : ""}
       </p>
-      {r.prompt ? (
+      {prog && prog.state === "running" ? (
+        <div className="mt-1.5 space-y-1">
+          <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
+            <div
+              className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+              style={{ width: `${Math.max(4, Math.min(100, prog.percent || 0))}%` }}
+            />
+          </div>
+          {prog.max > 0 ? (
+            <p className="text-[10px] text-[var(--dim)]">
+              执行进度：{prog.value} / {prog.max}（{prog.percent}%）
+              {prog.node ? ` · 节点 #${prog.node}` : ""}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {cleanPrompt ? (
         <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--dim)]">
-          {stripChipTokens(r.prompt)}
+          {cleanPrompt}
         </p>
       ) : null}
       <div className="mt-1 flex items-center gap-1">

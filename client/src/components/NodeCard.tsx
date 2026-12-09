@@ -7,6 +7,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConfigNodeBody } from "./ConfigNodeBody";
 import { ToolNodeBody, type ToolRunOptions } from "./ToolNodeBody";
+import { WorkflowNodeBody } from "./WorkflowNodeBody";
+import { type WorkflowSlotBadge } from "./workflow-utils";
 import {
   msOf,
   useElapsedSeconds,
@@ -94,6 +96,9 @@ export function NodeCard({
   showHandles,
   generating,
   feedback,
+  hasWorkflowOutput,
+  downstreamVideo,
+  workflowSlotBadge,
   showMediaInfo,
   onLiveResize,
   onResizeCommit,
@@ -103,6 +108,7 @@ export function NodeCard({
   onStopNode,
   onRunToolNode,
   onOpenComposer,
+  onMergeRelayVideos,
 }: {
   node: CanvasNode;
   inputs: CanvasNode[];
@@ -117,6 +123,9 @@ export function NodeCard({
   /** Unified click-to-run feedback record for this node
    * (run-feedback.tsx); undefined when the node never ran here. */
   feedback?: NodeRunFeedback;
+  hasWorkflowOutput?: boolean;
+  downstreamVideo?: CanvasNode | null;
+  workflowSlotBadge?: WorkflowSlotBadge;
   /** Appearance toggle: show the measured-size badge on media nodes. */
   showMediaInfo: boolean;
   onLiveResize: (id: string, width: number, height: number) => void;
@@ -133,6 +142,7 @@ export function NodeCard({
   onRunToolNode: (node: CanvasNode, options?: ToolRunOptions) => void;
   /** Open the 组装提示词 composer dialog (config card). */
   onOpenComposer: (node: CanvasNode) => void;
+  onMergeRelayVideos?: (videos: CanvasNode[]) => void;
 }) {
   const Icon = NODE_TYPE_ICON[node.type] ?? IconPlus;
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -231,8 +241,8 @@ export function NodeCard({
   }, [localVideoSrc]);
   const handlesVisible = selected || showHandles;
   const handleClass = (side: "left" | "right") =>
-    `absolute top-1/2 z-30 flex h-12 w-12 -translate-y-1/2 cursor-crosshair items-center justify-center transition-opacity duration-150 ${
-      side === "left" ? "-left-6" : "-right-6"
+    `absolute top-1/2 z-30 flex h-8 w-6 -translate-y-1/2 cursor-crosshair items-center justify-center transition-opacity duration-150 ${
+      side === "left" ? "-left-4" : "-right-4"
     } ${
       handlesVisible
         ? "pointer-events-auto opacity-100"
@@ -281,6 +291,14 @@ export function NodeCard({
         <span className="min-w-0 flex-1 truncate text-xs font-medium">
           {node.title}
         </span>
+        {workflowSlotBadge ? (
+          <span
+            className="shrink-0 rounded bg-[var(--teal)]/20 px-1.5 py-px text-[10px] font-semibold leading-4 text-[var(--teal)]"
+            title={workflowSlotBadge.title}
+          >
+            {workflowSlotBadge.label}
+          </span>
+        ) : null}
         <span className="shrink-0 text-[11px] text-[var(--dim)]">
           {NODE_TYPE_LABEL[node.type]}
         </span>
@@ -525,6 +543,14 @@ export function NodeCard({
           <div
             data-canvas-no-zoom
             data-text-scroll
+            onPointerDown={(e) => {
+              if (
+                e.target === e.currentTarget &&
+                e.clientX >= e.currentTarget.getBoundingClientRect().left + e.currentTarget.clientWidth
+              ) {
+                e.stopPropagation();
+              }
+            }}
             className="node-scroll h-full overflow-y-auto overflow-x-hidden whitespace-pre-wrap px-2.5 pb-2 text-[var(--text)]"
             style={{
               fontSize: node.fontSize ?? 12,
@@ -556,8 +582,20 @@ export function NodeCard({
             inputs={inputs}
             generating={generating}
             feedback={feedback}
+            hasWorkflowOutput={hasWorkflowOutput}
+            downstreamVideo={downstreamVideo}
             onPatchNode={onPatchNode}
             onRun={onRunToolNode}
+            onMergeRelayVideos={onMergeRelayVideos}
+          />
+        ) : node.type === "workflow" ? (
+          <WorkflowNodeBody
+            node={node}
+            inputs={inputs}
+            generating={generating}
+            onPatchNode={onPatchNode}
+            onRunWorkflow={onGenerateNode}
+            onStopNode={onStopNode}
           />
         ) : node.type === "sticky-note" ? (
           <div
@@ -596,7 +634,7 @@ export function NodeCard({
           </span>
         </div>
       ) : null}
-      {node.genStatus === "failed" ? (
+      {node.genStatus === "failed" && !badgeActive && !feedback?.activeKey ? (
         <div
           className="pointer-events-none absolute inset-x-0 bottom-0 z-20 truncate bg-[rgba(127,29,29,0.88)] px-2 py-1 text-[11px] text-red-100"
           title={node.genError ?? ""}
@@ -638,7 +676,11 @@ export function NodeCard({
             const zoom = card
               ? card.getBoundingClientRect().width / Math.max(1, startW)
               : 1;
-            const lockAspect = !node.freeResize && !e.shiftKey && startH > 0;
+            const lockAspect =
+              !node.freeResize &&
+              (node.type === "image" || node.type === "video") &&
+              !e.shiftKey &&
+              startH > 0;
             const aspect = startW / Math.max(1, startH);
             const move = (ev: PointerEvent) => {
               let w = Math.max(60, startW + (ev.clientX - startX) / zoom);

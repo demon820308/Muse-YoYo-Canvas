@@ -12,11 +12,13 @@ import { extname, isAbsolute, relative, resolve } from "node:path";
 import type { ActionDefinition, Ctx } from "@hatch/space-sdk";
 import { Actions } from "../server/src/actions";
 import { ensureBridgeJobsTable } from "../server/src/actions/bridge-jobs";
+import { recoverComfyWorkflowsOnBoot } from "../server/src/actions/comfyui-workflows";
 import type { Db } from "../server/src/actions/contracts";
 import { resolveBlobForHttp } from "./blobs";
 import { handleAgent } from "./agent";
 import { handleBridge } from "./bridge";
 import { handleBridgeAdmin } from "./bridge-admin";
+import { handleComfyUi } from "./comfyui";
 import { CLIENT_DIST, HOST, PORT } from "./config";
 import { createCtx } from "./ctx";
 import { openDb } from "./db";
@@ -30,6 +32,9 @@ import { tunnelWizard } from "./tunnel";
 const { db } = openDb();
 await ensureBridgeJobsTable(db as unknown as Db);
 const ctx: Ctx = createCtx(db);
+void recoverComfyWorkflowsOnBoot(ctx, db as unknown as Db).catch((err) => {
+  console.warn("[comfyui] 启动恢复任务失败：", err);
+});
 
 const actionByName = Actions as unknown as Record<
   string,
@@ -142,6 +147,9 @@ const server = Bun.serve({
     }
     if (url.pathname.startsWith("/agent/")) {
       return handleAgent(req, url, { db: db as unknown as Db });
+    }
+    if (url.pathname.startsWith("/comfyui/")) {
+      return handleComfyUi(req, url);
     }
     if (
       url.pathname === "/bridge-admin" ||

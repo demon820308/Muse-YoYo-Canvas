@@ -14,6 +14,7 @@ import { MediaEditActions } from "./actions/media-edit";
 import { PackageActions } from "./actions/package";
 import { ProjectsActions } from "./actions/projects";
 import { PromptsActions } from "./actions/prompts";
+import { WorkflowActions } from "./actions/comfyui-workflows";
 
 export const Actions = {
   ...ProjectsActions,
@@ -24,4 +25,5 @@ export const Actions = {
   ...GenerationRecordsActions,
   ...MediaEditActions,
   ...PackageActions,
+  ...WorkflowActions,
 } satisfies ActionsModule;

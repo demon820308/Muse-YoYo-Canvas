@@ -548,6 +548,7 @@ export const MediaEditActions = {
     request: z.object({
       projectId: z.string(),
       nodeIds: z.array(z.string()).min(2),
+      trimSeamFrames: z.number().int().min(0).max(10).optional(),
     }),
     response: z.object({
       status: z.enum(["done", "failed"]),
@@ -584,6 +585,7 @@ export const MediaEditActions = {
           inputs: sources.map((s) => s.filePath),
           outputDir: expandHome(project.workspaceDir),
           fileName: `merged-${Date.now()}.mp4`,
+          ...(args.trimSeamFrames ? { trimSeamFrames: args.trimSeamFrames } : {}),
         });
         const anchor = sources[sources.length - 1]!.node;
         const resultNodeId = await attachProducedFile(ctx, db, anchor, {

@@ -4,7 +4,8 @@
 // (ToolPanel.tsx) share — option choices persist as a page
 // preference (localStorage), like the image quick-tools config.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { IconCheck } from "../icons";
 import {
   EMPTY_RUN_FEEDBACK,
@@ -31,7 +32,13 @@ import {
   type FramesAction,
   type ReverseMode,
 } from "../types";
-import { isToolNodeType } from "../node-utils";
+import {
+  buildVideoRelayPreviewPrompt,
+  collectVideoRelayPromptInput,
+  extractAudioCues,
+  isToolNodeType,
+  parseVideoRelayConfig,
+} from "../node-utils";
 import { VideoDurationSelect } from "./VideoDurationSelect";
 
 export type ToolRunOptions = {
@@ -41,6 +48,12 @@ export type ToolRunOptions = {
   lastOffsetSec?: number;
   loopAudio?: boolean;
   reverseMode?: ReverseMode;
+  relayAction?: "ai-prompt";
+  h3Format?: boolean;
+  noDialogue?: boolean;
+  videoEngine?: "muse" | "comfyui";
+  workflowId?: string;
+  llmProfileId?: string;
 };
 
 type ToolOptionsState = {
@@ -49,6 +62,7 @@ type ToolOptionsState = {
   lastOffset: string;
   loopAudio: boolean;
   reverseMode: ReverseMode;
+  llmProfileId: string;
   helpDismissed: boolean;
 };
 
@@ -58,6 +72,7 @@ const DEFAULT_OPTIONS: ToolOptionsState = {
   lastOffset: "0.05",
   loopAudio: true,
   reverseMode: "concise",
+  llmProfileId: "muse",
   helpDismissed: true,
 };
 
@@ -87,6 +102,10 @@ export function readToolOptions(nodeId: string): ToolOptionsState {
       reverseMode: REVERSE_MODE_OPTIONS.some((o) => o.mode === parsed.reverseMode)
         ? (parsed.reverseMode as ReverseMode)
         : DEFAULT_OPTIONS.reverseMode,
+      llmProfileId:
+        typeof parsed.llmProfileId === "string"
+          ? parsed.llmProfileId
+          : DEFAULT_OPTIONS.llmProfileId,
       helpDismissed: parsed.helpDismissed !== false,
     };
   } catch {
@@ -122,6 +141,449 @@ const parseSec = (v: string, fallback: number) => {
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 };
 
+function VideoRelayBody({
+  node,
+  inputs,
+  videoInput,
+  downstreamVideo,
+  hasWorkflowOutput,
+  running,
+  elapsed,
+  fb,
+  runBtnClass,
+  modelChoices,
+  onPatchNode,
+  onRun,
+  onMergeRelayVideos,
+}: {
+  node: CanvasNode;
+  inputs: CanvasNode[];
+  videoInput: CanvasNode | undefined;
+  downstreamVideo?: CanvasNode | null;
+  hasWorkflowOutput: boolean;
+  running: boolean;
+  elapsed: number;
+  fb: NodeRunFeedback;
+  runBtnClass: (key: string, base: string) => string;
+  modelChoices: Array<{ value: string; label: string }>;
+  onPatchNode?: (id: string, patch: Partial<CanvasNode>) => void;
+  onRun: (node: CanvasNode, options?: ToolRunOptions) => void;
+  onMergeRelayVideos?: (videos: CanvasNode[]) => void;
+}) {
+  const stopPd = (e: React.PointerEvent) => e.stopPropagation();
+  const {
+    lastOffsetSec,
+    wrapPrompt,
+    h3Format,
+    noDialogue,
+    videoEngine,
+    workflowId,
+    llmProfileId,
+  } = parseVideoRelayConfig(node.content);
+  const effectiveLlmId =
+    (llmProfileId && (llmProfileId === "muse" || modelChoices.some((c) => c.value === llmProfileId))
+      ? llmProfileId
+      : "") || "muse";
+  const [offsetText, setOffsetText] = useState(() => String(lastOffsetSec));
+  const [duration, setDuration] = useState<number | null>(null);
+  const [aiCompleted, setAiCompleted] = useState(false);
+  const wasRunningRef = useRef(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    if (fb.flash?.kind === "done" && fb.flash.key === "relay") {
+      setAiCompleted(true);
+    }
+  }, [fb.flash]);
+
+  useEffect(() => {
+    if (wasRunningRef.current && !running && node.genStatus === "done") {
+      setAiCompleted(true);
+    }
+    wasRunningRef.current = running;
+  }, [running, node.genStatus]);
+
+  useEffect(() => {
+    setOffsetText((cur) => {
+      const n = Number(cur);
+      return Number.isFinite(n) && n === lastOffsetSec ? cur : String(lastOffsetSec);
+    });
+  }, [lastOffsetSec]);
+
+  const videoSrc = videoInput?.proxyUrl ?? videoInput?.mediaUrl ?? null;
+
+  const seekToRelayFrame = (el: HTMLVideoElement | null, offset: number) => {
+    if (!el || el.readyState < 1) return;
+    const dur = el.duration;
+    if (!Number.isFinite(dur) || dur <= 0) return;
+    setDuration(dur);
+    const target = Math.max(0, Math.min(Math.max(0, dur - 0.01), dur - Math.max(0.01, offset)));
+    if (Math.abs(el.currentTime - target) > 0.002) {
+      try {
+        el.currentTime = target;
+      } catch {
+        // Ignore seek failures while media metadata is still settling.
+      }
+    }
+  };
+
+  useEffect(() => {
+    setDuration(null);
+  }, [videoSrc]);
+
+  useEffect(() => {
+    seekToRelayFrame(videoRef.current, lastOffsetSec);
+  }, [videoSrc, lastOffsetSec]);
+
+  const combinedInputPrompt = collectVideoRelayPromptInput(node, inputs);
+  const previewPrompt = buildVideoRelayPreviewPrompt(
+    combinedInputPrompt,
+    videoInput?.prompt ?? "",
+    wrapPrompt,
+    noDialogue,
+  );
+  const audioCues = extractAudioCues(videoInput?.prompt ?? "", 480, noDialogue);
+  const targetSec =
+    duration != null ? Math.max(0, duration - Math.max(0.01, lastOffsetSec)) : null;
+
+  const saveRelayConfig = (next: {
+    lastOffsetSec?: number;
+    wrapPrompt?: boolean;
+    h3Format?: boolean;
+    noDialogue?: boolean;
+    videoEngine?: "muse" | "comfyui";
+    workflowId?: string;
+    llmProfileId?: string;
+  }) => {
+    onPatchNode?.(node.id, {
+      content: JSON.stringify({
+        lastOffsetSec: next.lastOffsetSec ?? lastOffsetSec,
+        wrapPrompt: next.wrapPrompt ?? wrapPrompt,
+        h3Format: next.h3Format ?? h3Format,
+        noDialogue: next.noDialogue ?? noDialogue,
+        videoEngine: next.videoEngine ?? videoEngine,
+        workflowId: next.workflowId !== undefined ? next.workflowId : workflowId,
+        llmProfileId: next.llmProfileId !== undefined ? next.llmProfileId : llmProfileId,
+      }),
+    });
+  };
+
+  return (
+    <>
+      {videoSrc ? (
+        <div
+          onPointerDown={stopPd}
+          className="relative h-20 w-full shrink-0 overflow-hidden rounded border border-[var(--border)] bg-black/70"
+        >
+          <video
+            ref={videoRef}
+            src={videoSrc}
+            poster={videoInput?.posterUrl ?? undefined}
+            muted
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={(e) => seekToRelayFrame(e.currentTarget, lastOffsetSec)}
+            onLoadedData={(e) => seekToRelayFrame(e.currentTarget, lastOffsetSec)}
+            className="pointer-events-none h-full w-full object-contain"
+          />
+          <span className="pointer-events-none absolute right-1 bottom-1 rounded bg-black/70 px-1.5 py-0.5 text-[10px] leading-tight text-white/90">
+            {targetSec != null && duration != null
+              ? `尾帧 ${targetSec.toFixed(2)}s / ${duration.toFixed(2)}s`
+              : `尾帧 -${lastOffsetSec}s`}
+          </span>
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[var(--dim)]">
+        <label className="flex items-center gap-1">
+          尾帧倒推
+          <input
+            type="number"
+            min={0}
+            step={0.05}
+            value={offsetText}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setOffsetText(raw);
+              const n = Number(raw);
+              if (raw.trim() !== "" && Number.isFinite(n) && n >= 0) {
+                saveRelayConfig({ lastOffsetSec: n });
+              }
+            }}
+            onBlur={() => {
+              const n = Number(offsetText);
+              if (offsetText.trim() === "" || !Number.isFinite(n) || n < 0) {
+                setOffsetText(String(lastOffsetSec));
+              }
+            }}
+            onPointerDown={stopPd}
+            className="w-14 rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-[var(--text)]"
+            aria-label="尾帧倒推（秒）"
+          />
+          秒
+        </label>
+        <label
+          onPointerDown={stopPd}
+          className={`flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] select-none ${
+            aiCompleted
+              ? "cursor-not-allowed border-[var(--border)]/50 bg-[var(--surface-2)]/50 text-[var(--dim)]/50"
+              : wrapPrompt
+                ? "cursor-pointer border-[var(--accent)]/70 bg-[var(--accent)]/15 font-medium text-[var(--accent)]"
+                : "cursor-pointer border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+          }`}
+          title={
+            aiCompleted
+              ? "AI 续写已生成完整提示词，自动禁用续接约束；手动编辑输入框后可重新启用"
+              : wrapPrompt
+                ? "开启：传给下游前自动加上「紧接尾帧、保持外观/光影/声音连贯」的固定约束"
+                : "关闭：文本框内容直接传给下游"
+          }
+        >
+          <input
+            type="checkbox"
+            checked={wrapPrompt}
+            onChange={(e) => {
+              setAiCompleted(false);
+              saveRelayConfig({ wrapPrompt: e.target.checked });
+            }}
+            className="h-3 w-3 accent-(--accent)"
+          />
+          续接约束
+        </label>
+      </div>
+      <textarea
+        value={node.prompt}
+        onChange={(e) => {
+          setAiCompleted(false);
+          onPatchNode?.(node.id, { prompt: e.target.value });
+        }}
+        onPointerDown={stopPd}
+        placeholder="续接提示词（可连入左侧文本节点，留空则自动延续）"
+        rows={2}
+        className={`node-scroll min-h-[52px] w-full flex-1 resize-none rounded border bg-[var(--surface-2)] px-2 py-1 text-xs text-[var(--text)] placeholder:text-[var(--dim)] focus:border-[var(--accent)] focus:outline-none transition-colors ${
+          aiCompleted
+            ? "border-emerald-500 ring-1 ring-emerald-500/40"
+            : "border-[var(--border)]"
+        }`}
+        aria-label="视频接力提示词"
+      />
+      <div
+        onPointerDown={stopPd}
+        className="shrink-0 rounded border border-[var(--border)]/70 bg-[var(--surface-2)]/70 px-2 py-1 text-[10px] leading-4 text-[var(--dim)]"
+      >
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-1">
+          <div className="flex items-center gap-1">
+            <label
+              className={`flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] select-none ${
+                noDialogue
+                  ? "border-[var(--accent)]/70 bg-[var(--accent)]/15 font-medium text-[var(--accent)]"
+                  : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+              }`}
+              title="开启后，自动禁止角色开口说话，并同步约束 AI 续写"
+            >
+              <input
+                type="checkbox"
+                checked={noDialogue}
+                onChange={(e) => saveRelayConfig({ noDialogue: e.target.checked })}
+                className="h-3 w-3 accent-(--accent)"
+              />
+              无对白
+            </label>
+            <label
+              className={`flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] select-none ${
+                h3Format
+                  ? "border-[var(--accent)]/70 bg-[var(--accent)]/15 font-medium text-[var(--accent)]"
+                  : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+              }`}
+              title="开启后，点击「AI 续写」将按内置 minimax-h3 技能输出标准 H3 多模态结构（I2VA）"
+            >
+              <input
+                type="checkbox"
+                checked={h3Format}
+                onChange={(e) => saveRelayConfig({ h3Format: e.target.checked })}
+                className="h-3 w-3 accent-(--accent)"
+              />
+              H3 格式
+            </label>
+          </div>
+          <div className="flex items-center gap-1">
+            <select
+              value={effectiveLlmId}
+              onPointerDown={stopPd}
+              onChange={(e) => saveRelayConfig({ llmProfileId: e.target.value })}
+              className="max-w-[112px] rounded border border-[var(--border)] bg-[var(--surface-2)] px-1 py-0.5 text-[10px] text-[var(--text)]"
+              aria-label="选择 AI 续写模型"
+              title="选择使用 Muse 桥或已配置的模型进行 AI 续写"
+            >
+              <option value="muse">Muse 桥</option>
+              {modelChoices.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!videoInput || running}
+              onClick={() => {
+                setAiCompleted(false);
+                onRun(node, {
+                  relayAction: "ai-prompt",
+                  lastOffsetSec,
+                  h3Format,
+                  noDialogue,
+                  llmProfileId: effectiveLlmId,
+                });
+              }}
+              className={
+                aiCompleted && !running
+                  ? `flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium ${RUN_DONE}`
+                  : runBtnClass(
+                      "relay-ai",
+                      `flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium ${RUN_PRIMARY} disabled:opacity-40 ${
+                        node.genStatus === "failed" && !fb.flash ? RUN_FAILED_OUTLINE : ""
+                      }`,
+                    )
+              }
+            >
+              {aiCompleted && !running ? (
+                <>
+                  <IconCheck size={10} />
+                  已填入
+                </>
+              ) : running ? (
+                <>
+                  <RunSpinner size={10} />
+                  续写中{elapsed >= 1 ? ` ${elapsed}s` : "…"}
+                </>
+              ) : (
+                "AI 续写"
+              )}
+            </button>
+          </div>
+        </div>
+        <div className="mb-0.5 flex items-center justify-between gap-1 border-t border-[var(--border)]/50 pt-1">
+          <span className="font-medium text-[var(--text)]/80">输出预览</span>
+          {(!node.prompt.trim() || (audioCues && !node.prompt.includes(audioCues))) ? (
+            <button
+              type="button"
+              onClick={() => {
+                setAiCompleted(false);
+                onPatchNode?.(node.id, {
+                  prompt: node.prompt.trim()
+                    ? `${node.prompt.trim()}，${audioCues}`
+                    : previewPrompt,
+                });
+              }}
+              className="shrink-0 rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+            >
+              {node.prompt.trim() ? "追加声音词" : "填入编辑"}
+            </button>
+          ) : null}
+        </div>
+        <p className="line-clamp-2 break-words select-text" title={previewPrompt}>
+          {previewPrompt}
+        </p>
+      </div>
+      {videoInput && downstreamVideo && onMergeRelayVideos ? (
+        <button
+          type="button"
+          onClick={() => onMergeRelayVideos([videoInput, downstreamVideo])}
+          onPointerDown={stopPd}
+          className="flex shrink-0 items-center justify-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white transition-colors hover:bg-emerald-500 active:brightness-95"
+          title={`合并「${videoInput.title}」与「${downstreamVideo.title}」（自动裁掉接缝重复首帧）`}
+        >
+          与前段去重帧拼接
+        </button>
+      ) : null}
+      {hasWorkflowOutput ? (
+        <p className="shrink-0 rounded bg-[var(--surface-2)] px-2 py-1 text-[11px] leading-4 text-[var(--dim)]">
+          已连接工作流 · 运行右侧工作流时自动提取尾帧并注入提示词
+        </p>
+      ) : (
+        <div className="flex shrink-0 flex-col gap-1">
+          <div className="flex items-center justify-between gap-1.5">
+            <div
+              onPointerDown={stopPd}
+              className="flex shrink-0 items-center rounded border border-[var(--border)] bg-[var(--surface-2)] p-0.5 text-[10px]"
+            >
+              <button
+                type="button"
+                onClick={() => saveRelayConfig({ videoEngine: "muse" })}
+                className={`rounded px-1.5 py-0.5 transition-colors ${
+                  videoEngine === "muse"
+                    ? "bg-[var(--accent)] font-medium text-[var(--accent-ink)]"
+                    : "text-[var(--dim)] hover:text-[var(--text)]"
+                }`}
+              >
+                Muse 桥
+              </button>
+              <button
+                type="button"
+                onClick={() => saveRelayConfig({ videoEngine: "comfyui" })}
+                className={`rounded px-1.5 py-0.5 transition-colors ${
+                  videoEngine === "comfyui"
+                    ? "bg-[var(--accent)] font-medium text-[var(--accent-ink)]"
+                    : "text-[var(--dim)] hover:text-[var(--text)]"
+                }`}
+              >
+                ComfyUI
+              </button>
+            </div>
+            {videoEngine === "comfyui" ? (
+              <span className="min-w-0 flex-1 truncate text-right text-[11px] text-[var(--dim)]">
+                右侧连入「ComfyUI工作流」节点后运行
+              </span>
+            ) : (
+              <>
+                <label className="flex items-center gap-1 text-[11px] text-[var(--dim)]">
+                  时长
+                  <VideoDurationSelect
+                    value={node.genDuration ?? VIDEO_SECONDS_DEFAULT}
+                    onChange={(seconds) => onPatchNode?.(node.id, { genDuration: seconds })}
+                    stopPointerDown
+                    inputClassName="w-12 rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-[var(--text)]"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onRun(node, {
+                      lastOffsetSec,
+                      videoEngine,
+                    })
+                  }
+                  onPointerDown={stopPd}
+                  disabled={!videoInput || running}
+                  className={runBtnClass(
+                    "relay",
+                    `flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] ${RUN_PRIMARY} disabled:opacity-40 ${
+                      node.genStatus === "failed" && !fb.flash ? RUN_FAILED_OUTLINE : ""
+                    }`,
+                  )}
+                >
+                  {fb.flash?.kind === "done" && fb.flash.key === "relay" ? (
+                    <>
+                      <IconCheck size={11} />
+                      完成
+                    </>
+                  ) : running ? (
+                    <>
+                      <RunSpinner size={10} />
+                      接力中{elapsed >= 1 ? ` ${elapsed}s` : "…"}
+                    </>
+                  ) : (
+                    "开始接力"
+                  )}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** The compact controls ON the tool node card (the upper half of the
  * spec sheets). Runs go through the same runToolNode path as before;
  * every control stops pointer-down propagation so pressing it never
@@ -131,17 +593,57 @@ export function ToolNodeBody({
   inputs,
   generating,
   feedback,
+  hasWorkflowOutput = false,
+  downstreamVideo = null,
   onPatchNode,
   onRun,
+  onMergeRelayVideos,
 }: {
   node: CanvasNode;
   inputs: CanvasNode[];
   generating: boolean;
   feedback?: NodeRunFeedback;
+  hasWorkflowOutput?: boolean;
+  downstreamVideo?: CanvasNode | null;
   onPatchNode?: (id: string, patch: Partial<CanvasNode>) => void;
   onRun: (node: CanvasNode, options?: ToolRunOptions) => void;
+  onMergeRelayVideos?: (videos: CanvasNode[]) => void;
 }) {
   const { opts, patch } = useToolOptions(node.id);
+  const { data: agentCfg } = useQuery({
+    queryKey: ["agent-config"],
+    queryFn: async () => {
+      const res = await fetch("/agent/config");
+      if (!res.ok) return null;
+      return (await res.json()) as {
+        activeProfileId?: string;
+        profiles?: Array<{ id: string; name: string; provider: string; model: string }>;
+      };
+    },
+    enabled:
+      node.type === "llm-prompt" ||
+      node.type === "prompt-reverse" ||
+      node.type === "video-relay",
+    staleTime: 15_000,
+  });
+  const agentModelChoices = (agentCfg?.profiles ?? [])
+    .filter((p) => p.provider !== "muse")
+    .map((p) => ({
+      value: p.id,
+      label: p.name && p.model && p.name !== p.model ? `${p.name} (${p.model})` : p.name || p.model || p.id,
+    }));
+  const { data: agentSkills } = useQuery({
+    queryKey: ["agent-skills"],
+    queryFn: async () => {
+      const res = await fetch("/agent/skills");
+      if (!res.ok) return null;
+      return (await res.json()) as {
+        skills?: Array<{ id: string; slug: string; name: string; description?: string; enabled: boolean }>;
+      };
+    },
+    enabled: node.type === "llm-prompt",
+    staleTime: 15_000,
+  });
   const fb = feedback ?? EMPTY_RUN_FEEDBACK;
   // A run is live from the local click (feedback.activeKey) — not
   // only once the server's genStatus lands — so the buttons react
@@ -308,60 +810,21 @@ export function ToolNodeBody({
           {hint}
         </>
       ) : node.type === "video-relay" ? (
-        <>
-          <textarea
-            value={node.prompt}
-            onChange={(e) => onPatchNode?.(node.id, { prompt: e.target.value })}
-            onPointerDown={stopPd}
-            placeholder="续接提示词（留空则自动延续原视频）"
-            rows={3}
-            className="w-full flex-1 resize-none rounded border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1 text-xs text-[var(--text)] placeholder:text-[var(--dim)] focus:border-[var(--accent)] focus:outline-none"
-            aria-label="视频接力提示词"
-          />
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="flex items-center gap-1 text-[11px] text-[var(--dim)]">
-              时长
-              <VideoDurationSelect
-                value={node.genDuration ?? VIDEO_SECONDS_DEFAULT}
-                onChange={(seconds) =>
-                  onPatchNode?.(node.id, { genDuration: seconds })
-                }
-                stopPointerDown
-                inputClassName="w-12 rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-[var(--text)]"
-              />
-            </label>
-            <button
-              type="button"
-              onClick={() => onRun(node)}
-              onPointerDown={stopPd}
-              disabled={running}
-              className={runBtnClass(
-                "relay",
-                `flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs ${RUN_PRIMARY} disabled:opacity-40 ${
-                  node.genStatus === "failed" && !fb.flash
-                    ? RUN_FAILED_OUTLINE
-                    : ""
-                }`,
-              )}
-              aria-label="开始接力"
-            >
-              {fb.flash?.kind === "done" && fb.flash.key === "relay" ? (
-                <>
-                  <IconCheck size={12} />
-                  完成
-                </>
-              ) : running ? (
-                <>
-                  <RunSpinner size={11} />
-                  接力中{elapsed >= 1 ? ` ${elapsed}s` : "…"}
-                </>
-              ) : (
-                "开始接力"
-              )}
-            </button>
-          </div>
-          {hint}
-        </>
+        <VideoRelayBody
+          node={node}
+          inputs={inputs}
+          videoInput={videoInput}
+          downstreamVideo={downstreamVideo}
+          hasWorkflowOutput={hasWorkflowOutput}
+          running={running}
+          elapsed={elapsed}
+          fb={fb}
+          runBtnClass={runBtnClass}
+          modelChoices={agentModelChoices}
+          onPatchNode={onPatchNode}
+          onRun={onRun}
+          onMergeRelayVideos={onMergeRelayVideos}
+        />
       ) : node.type === "video-compose" ? (
         <>
           <div className="flex flex-wrap items-center gap-2">
@@ -486,8 +949,230 @@ export function ToolNodeBody({
             hint
           )}
         </>
+      ) : node.type === "llm-prompt" ? (
+        (() => {
+          const imgCount = inputs.filter(
+            (n) => n.type === "image" || n.type === "image-mask" || n.type === "video",
+          ).length;
+          const txtCount = inputs.filter((n) => n.type === "text" || n.type === "sticky-note").length;
+          let parsedCfg: {
+            mode?: string;
+            profileId?: string;
+            skillNames?: string[];
+            threeViewPreset?: "normal" | "ghost";
+            prompts?: Record<string, string>;
+          } = {};
+          const rawContent = (node.content ?? "").trim();
+          if (rawContent.startsWith("{")) {
+            try {
+              const obj = JSON.parse(rawContent);
+              if (obj && typeof obj === "object") parsedCfg = obj;
+            } catch {
+              // ignore malformed json
+            }
+          }
+          const mode =
+            parsedCfg.mode === "reverse" ||
+            parsedCfg.mode === "expand" ||
+            parsedCfg.mode === "three-view" ||
+            parsedCfg.mode === "custom"
+              ? parsedCfg.mode
+              : imgCount > 0
+                ? "reverse"
+                : "expand";
+          const threeViewPreset: "normal" | "ghost" =
+            parsedCfg.threeViewPreset === "ghost" ? "ghost" : "normal";
+          const profileId = parsedCfg.profileId ?? "";
+          const skillNames = Array.isArray(parsedCfg.skillNames) ? parsedCfg.skillNames : [];
+          const promptsByMode: Record<string, string> =
+            parsedCfg.prompts && typeof parsedCfg.prompts === "object"
+              ? { ...parsedCfg.prompts }
+              : {};
+          const activePrompt =
+            promptsByMode[mode] !== undefined ? promptsByMode[mode] : (node.prompt ?? "");
+          const saveLlmCfg = (next: {
+            mode?: string;
+            profileId?: string;
+            skillNames?: string[];
+            threeViewPreset?: "normal" | "ghost";
+            prompt?: string;
+          }) => {
+            const nextMode = next.mode ?? mode;
+            const nextPrompts: Record<string, string> = {
+              ...promptsByMode,
+              [mode]: activePrompt,
+            };
+            if (next.prompt !== undefined) {
+              nextPrompts[nextMode] = next.prompt;
+            }
+            const nextPromptValue = nextPrompts[nextMode] ?? "";
+            onPatchNode?.(node.id, {
+              content: JSON.stringify({
+                mode: nextMode,
+                profileId: next.profileId !== undefined ? next.profileId : profileId,
+                skillNames: next.skillNames !== undefined ? next.skillNames : skillNames,
+                threeViewPreset: next.threeViewPreset ?? threeViewPreset,
+                prompts: nextPrompts,
+              }),
+              prompt: nextPromptValue,
+            });
+          };
+          const modelChoices = (agentCfg?.profiles ?? [])
+            .filter((p) => p.provider !== "muse")
+            .map((p) => ({
+              value: p.id,
+              label: p.name && p.model && p.name !== p.model ? `${p.name} (${p.model})` : p.name || p.model || p.id,
+            }));
+          const effectiveProfileId =
+            (profileId && modelChoices.some((c) => c.value === profileId) ? profileId : "") ||
+            (agentCfg?.activeProfileId && modelChoices.some((c) => c.value === agentCfg.activeProfileId)
+              ? agentCfg.activeProfileId
+              : "") ||
+            modelChoices[0]?.value ||
+            "";
+          const skills = (agentSkills?.skills ?? []).filter((s) => s.enabled);
+          return (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      ["reverse", "反推"],
+                      ["expand", "扩写"],
+                      ["three-view", "三视图"],
+                      ["custom", "技能/自定义"],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onPointerDown={stopPd}
+                      onClick={() => saveLlmCfg({ mode: k })}
+                      className={chipBtn(mode === k)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[10px] text-[var(--dim)]">
+                  {imgCount > 0 || txtCount > 0 ? `已连 ${imgCount}图 ${txtCount}文` : "无上游输入"}
+                </span>
+              </div>
+              {modelChoices.length > 0 ? (
+                <select
+                  value={effectiveProfileId}
+                  onPointerDown={stopPd}
+                  onChange={(e) => saveLlmCfg({ profileId: e.target.value })}
+                  className="w-full rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-[var(--text)]"
+                  aria-label="选择模型"
+                >
+                  {modelChoices.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              {mode === "three-view" ? (
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      ["normal", "正常模版 · 16:9"],
+                      ["ghost", "幽灵模版 · 16:9"],
+                    ] as const
+                  ).map(([preset, label]) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onPointerDown={stopPd}
+                      onClick={() => saveLlmCfg({ threeViewPreset: preset })}
+                      className={chipBtn(threeViewPreset === preset)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {skills.length > 0 && mode !== "three-view" ? (
+                <select
+                  value={skillNames[0] ?? ""}
+                  onPointerDown={stopPd}
+                  onChange={(e) =>
+                    saveLlmCfg({ skillNames: e.target.value ? [e.target.value] : [] })
+                  }
+                  className="w-full rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-[var(--text)]"
+                  aria-label="选择技能"
+                >
+                  <option value="">不使用技能（默认）</option>
+                  {skills.map((s) => (
+                    <option key={s.id} value={s.slug} title={s.description || s.name}>
+                      /{s.slug}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              <textarea
+                value={activePrompt}
+                onPointerDown={stopPd}
+                onChange={(e) => saveLlmCfg({ prompt: e.target.value })}
+                placeholder={
+                  mode === "reverse"
+                    ? "可选补充要求，如：输出英文电影镜头提示词…"
+                    : mode === "expand"
+                      ? "输入简短画面想法，或连入左侧文本节点…"
+                      : mode === "three-view"
+                        ? "可选补充角色特征，默认套用 16:9 三视图模版…"
+                        : "输入自定义指令，或配合上方 Skill 使用…"
+                }
+                rows={3}
+                className="node-scroll min-h-[36px] w-full flex-1 resize-none rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1.5 text-xs leading-4 text-[var(--text)] outline-none focus:border-[var(--accent)]"
+              />
+              <button
+                type="button"
+                onClick={() => onRun(node, undefined)}
+                onPointerDown={stopPd}
+                disabled={running}
+                className={runBtnClass(
+                  "llm",
+                  `flex shrink-0 items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs ${RUN_PRIMARY} disabled:opacity-40 ${
+                    node.genStatus === "failed" && !fb.flash ? RUN_FAILED_OUTLINE : ""
+                  }`,
+                )}
+                aria-label="生成提示词"
+              >
+                {fb.flash?.kind === "done" ? (
+                  <>
+                    <IconCheck size={12} />
+                    已生成文本卡片
+                  </>
+                ) : running ? (
+                  <>
+                    <RunSpinner size={11} />
+                    生成中{elapsed >= 1 ? ` ${elapsed}s` : "…"}
+                  </>
+                ) : (
+                  "生成提示词"
+                )}
+              </button>
+            </>
+          );
+        })()
       ) : (
         <>
+          <select
+            value={opts.llmProfileId}
+            onPointerDown={stopPd}
+            onChange={(e) => patch({ llmProfileId: e.target.value })}
+            className="w-full rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-[var(--text)]"
+            aria-label="选择逆推模型"
+          >
+            <option value="muse">Muse 桥（默认）</option>
+            {agentModelChoices.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
           <div
             className="flex flex-wrap gap-1"
             role="group"
@@ -515,7 +1200,7 @@ export function ToolNodeBody({
                   type="button"
                   onClick={() => {
                     patch({ reverseMode: o.mode });
-                    onRun(node, { reverseMode: o.mode });
+                    onRun(node, { reverseMode: o.mode, llmProfileId: opts.llmProfileId });
                   }}
                   onPointerDown={stopPd}
                   disabled={running}

@@ -22,7 +22,7 @@ import {
 
 export type GenerationOutcomeStatus = "done" | "failed" | "stopped" | "cancelled";
 
-export const genEngineSchema = z.enum(["muse", "local"]);
+export const genEngineSchema = z.enum(["muse", "local", "comfyui"]);
 export type GenEngineSource = z.infer<typeof genEngineSchema>;
 
 const LOCAL_TOOL_NODE_TYPES = new Set([
@@ -36,6 +36,8 @@ export function inferGenerationEngine(node: {
   genTaskId?: string | null;
   filePath?: string | null;
 }): GenEngineSource {
+  if (node.type === "workflow") return "comfyui";
+  if (node.genTaskId?.startsWith("comfyui:")) return "comfyui";
   if (LOCAL_TOOL_NODE_TYPES.has(node.type)) return "local";
   return "muse";
 }
@@ -197,7 +199,7 @@ export const GenerationRecordsActions = {
         .where(eq(schema.canvasNodes.projectId, args.projectId));
       const liveIds = new Set(nodeRows.map((n) => n.id));
       const parseStoredEngine = (v: string | null): GenEngineSource | null =>
-        v === "muse" || v === "local" ? v : null;
+        v === "muse" || v === "local" || v === "comfyui" ? v : null;
       const records = await Promise.all(
         rows.map(async (r) => ({
           id: r.id,

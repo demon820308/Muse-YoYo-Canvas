@@ -53,7 +53,7 @@ describe("gesture-math", () => {
 });
 
 describe("app-helpers", () => {
-  test("EXTENSION_ENTRIES 包含 7 类扩展工具入口", () => {
+  test("EXTENSION_ENTRIES 包含 8 类扩展工具入口", () => {
     expect(EXTENSION_ENTRIES.map((e) => e.type)).toEqual([
       "video-frames",
       "video-relay",
@@ -61,6 +61,7 @@ describe("app-helpers", () => {
       "prompt-reverse",
       "audio-extract",
       "image-mask",
+      "llm-prompt",
       "sticky-note",
     ]);
     expect(EXTENSION_ENTRIES.find((e) => e.type === "image-mask")?.label).toBe("绘制蒙版");

@@ -11,7 +11,7 @@ useEffect,
 useRef,
 useState,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { useProjectActions } from "./hooks/use-project-actions";
 import { useProjectSync } from "./hooks/use-project-sync";
@@ -45,6 +45,7 @@ import {
 import { useToolbarActions } from "./hooks/use-toolbar-actions";
 import { AppDialogs } from "./components/AppDialogs";
 import { BridgeSetupModal, type BridgeSummary } from "./components/BridgeSetupModal";
+import { ComfyUiSetupModal, type ComfyUiConfigPayload } from "./components/ComfyUiSetupModal";
 import { AppCanvasWorkspace } from "./components/AppCanvasWorkspace";
 import { TopProjectBar } from "./components/TopProjectBar";
 import { type PreviewTarget } from "./components/MediaPreviewDialog";
@@ -108,10 +109,22 @@ export function App() {
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
   const [bridgeModalOpen, setBridgeModalOpen] = useState(false);
+  const [comfyModalOpen, setComfyModalOpen] = useState(false);
   const [bridgeSummary, setBridgeSummary] = useState<BridgeSummary | null>(null);
   const [bridgeSummaryTimeout, setBridgeSummaryTimeout] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentBusy, setAgentBusy] = useState(false);
+
+  const { data: comfyCfgData } = useQuery<ComfyUiConfigPayload>({
+    queryKey: ["comfyui-config"],
+    queryFn: async () => {
+      const res = await fetch("/comfyui/config");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    staleTime: 15_000,
+    retry: false,
+  });
 
   const refreshBridgeSummary = useCallback(async () => {
     try {
@@ -569,7 +582,7 @@ export function App() {
               ? op.x
               : nearNode
                 ? nearNode.x + nearNode.width + 80
-                : baseX + (created + inserted) * 290;
+                : baseX + (created + inserted) * 400;
           const y =
             typeof op.y === "number"
               ? op.y
@@ -633,7 +646,7 @@ export function App() {
               ? op.x
               : nearNode
                 ? nearNode.x + nearNode.width + 80
-                : baseX + (created + inserted) * 290;
+                : baseX + (created + inserted) * 400;
           const y =
             typeof op.y === "number"
               ? op.y
@@ -642,12 +655,18 @@ export function App() {
                 : baseY;
           const nodeType = op.type ?? "text";
           const defaults = NODE_DEFAULTS[nodeType];
+          const opContent =
+            typeof op.content === "string"
+              ? op.content
+              : op.content !== undefined
+                ? JSON.stringify(op.content)
+                : "";
           const built = buildNode({
             type: nodeType,
             title: op.title ?? defaults.title,
             width: defaults.w,
             height: defaults.h,
-            content: op.content ?? "",
+            content: opContent,
             prompt: op.prompt ?? "",
             status: "idle",
             hidden: false,
@@ -667,6 +686,12 @@ export function App() {
         } else if (op.op === "update_node") {
           const targetId = resolveNodeId(op.nodeId);
           if (!targetId) continue;
+          const nextContent =
+            typeof op.content === "string"
+              ? op.content
+              : op.content !== undefined
+                ? JSON.stringify(op.content)
+                : undefined;
           let hit = false;
           nextNodes = nextNodes.map((n) => {
             if (n.id !== targetId) return n;
@@ -675,7 +700,7 @@ export function App() {
               ...n,
               ...(op.title !== undefined ? { title: op.title } : {}),
               ...(op.prompt !== undefined ? { prompt: op.prompt } : {}),
-              ...(op.content !== undefined ? { content: op.content } : {}),
+              ...(nextContent !== undefined ? { content: nextContent } : {}),
               ...(op.genRatio !== undefined ? { genRatio: op.genRatio } : {}),
               ...(op.genDuration !== undefined ? { genDuration: op.genDuration } : {}),
             };
@@ -752,7 +777,7 @@ export function App() {
               }
             }
           }
-        } else if (op.op === "save_prompt" && op.title && op.content) {
+        } else if (op.op === "save_prompt" && op.title && typeof op.content === "string" && op.content) {
           try {
             await api.addPrompt({
               title: op.title.slice(0, 120),
@@ -921,6 +946,8 @@ export function App() {
         bridgeSummary={bridgeSummary}
         bridgeSummaryTimeout={bridgeSummaryTimeout}
         onOpenBridgeModal={() => setBridgeModalOpen(true)}
+        comfyConnected={Boolean(comfyCfgData?.status?.ok)}
+        onOpenComfyModal={() => setComfyModalOpen(true)}
         importReport={importReport}
         dismissImportReport={() => setImportReport(null)}
       />
@@ -992,6 +1019,7 @@ export function App() {
         groupSelection={groupSelection}
         ungroupSelection={ungroupSelection}
         onMergeVideos={() => mergeSelectedVideos(multiSelectedVideos)}
+        onMergeRelayVideos={(videos) => mergeSelectedVideos(videos, 1)}
         onExportVideos={() => exportSelectedVideos(multiSelectedVideos)}
         bottomToolbar={{
           canUndo,
@@ -1173,6 +1201,11 @@ export function App() {
         onClose={() => setBridgeModalOpen(false)}
         onSummaryChange={() => void refreshBridgeSummary()}
         showToast={showToast}
+      />
+
+      <ComfyUiSetupModal
+        open={comfyModalOpen}
+        onClose={() => setComfyModalOpen(false)}
       />
     </div>
   );

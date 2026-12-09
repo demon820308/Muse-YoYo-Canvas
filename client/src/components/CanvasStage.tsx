@@ -4,9 +4,12 @@ import type { Viewport } from "../hooks/gesture-math";
 import type { CanvasEdge, CanvasNode, ConnectingState } from "../types";
 import { EdgePath } from "./EdgePath";
 import { HoverToolbar, type ToolbarHandlers } from "./HoverToolbar";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "../api";
 import { NodeCard } from "./NodeCard";
 import { SelectionToolbar } from "./SelectionToolbar";
 import type { ContextMenuState } from "../hooks/use-canvas-gestures";
+import { computeWorkflowImageSlotBadges, type WorkflowSummary } from "./workflow-utils";
 
 const NO_INPUTS: CanvasNode[] = [];
 
@@ -56,6 +59,7 @@ export function CanvasStage(props: {
   groupSelection: () => void;
   ungroupSelection: () => void;
   onMergeVideos: () => void;
+  onMergeRelayVideos?: (videos: CanvasNode[]) => void;
   onExportVideos: () => void;
 }) {
   const {
@@ -104,8 +108,22 @@ export function CanvasStage(props: {
     groupSelection,
     ungroupSelection,
     onMergeVideos,
+    onMergeRelayVideos,
     onExportVideos,
   } = props;
+
+  const hasWorkflowNode = renderNodes.some((rn) => rn.type === "workflow");
+  const { data: wfData } = useQuery({
+    queryKey: ["yoyo-workflows"],
+    queryFn: () => api.listWorkflows({}),
+    staleTime: 30_000,
+    enabled: hasWorkflowNode,
+  });
+  const imageSlotBadges = computeWorkflowImageSlotBadges(
+    renderNodes,
+    inputsByNodeId,
+    (wfData?.workflows ?? []) as WorkflowSummary[],
+  );
 
   return (
     <>
@@ -189,29 +207,57 @@ export function CanvasStage(props: {
             />
           ) : null}
         </svg>
-        {renderNodes.map((node) => (
-          <NodeCard
-            key={node.id}
-            node={node}
-            inputs={inputsByNodeId.get(node.id) ?? NO_INPUTS}
-            selected={selectedIds.has(node.id)}
-            hovered={hoveredId === node.id}
-            flashing={flashId === node.id}
-            connectTarget={connectTargetId === node.id || tapConnectNodeId === node.id}
-            showHandles={Boolean(connecting)}
-            generating={directGenId === node.id}
-            feedback={runFeedback[node.id]}
-            showMediaInfo={showMediaInfo}
-            onLiveResize={handleLiveResize}
-            onResizeCommit={scheduleSave}
-            onPreview={openNodePreview}
-            onPatchNode={updateNode}
-            onGenerateNode={runGeneration}
-            onStopNode={stopGeneration}
-            onRunToolNode={runTool}
-            onOpenComposer={openComposer}
-          />
-        ))}
+        {(() => {
+          const relayToWorkflowIds = new Set<string>();
+          const relayDownstreamVideoById = new Map<string, CanvasNode>();
+          for (const rn of renderNodes) {
+            if (rn.type !== "workflow") continue;
+            for (const inp of inputsByNodeId.get(rn.id) ?? NO_INPUTS) {
+              if (inp.type === "video-relay") relayToWorkflowIds.add(inp.id);
+            }
+          }
+          for (const vn of renderNodes) {
+            if (vn.type !== "video" || !(vn.mediaUrl || vn.mediaBlobKey || vn.filePath)) continue;
+            for (const wfInp of inputsByNodeId.get(vn.id) ?? NO_INPUTS) {
+              if (wfInp.type === "workflow") {
+                for (const relayInp of inputsByNodeId.get(wfInp.id) ?? NO_INPUTS) {
+                  if (relayInp.type === "video-relay" && !relayDownstreamVideoById.has(relayInp.id)) {
+                    relayDownstreamVideoById.set(relayInp.id, vn);
+                  }
+                }
+              } else if (wfInp.type === "video-relay" && !relayDownstreamVideoById.has(wfInp.id)) {
+                relayDownstreamVideoById.set(wfInp.id, vn);
+              }
+            }
+          }
+          return renderNodes.map((node) => (
+            <NodeCard
+              key={node.id}
+              node={node}
+              inputs={inputsByNodeId.get(node.id) ?? NO_INPUTS}
+              selected={selectedIds.has(node.id)}
+              hovered={hoveredId === node.id}
+              flashing={flashId === node.id}
+              connectTarget={connectTargetId === node.id || tapConnectNodeId === node.id}
+              showHandles={Boolean(connecting)}
+              generating={directGenId === node.id}
+              feedback={runFeedback[node.id]}
+              hasWorkflowOutput={relayToWorkflowIds.has(node.id)}
+              downstreamVideo={relayDownstreamVideoById.get(node.id) ?? null}
+              workflowSlotBadge={imageSlotBadges.get(node.id)}
+              showMediaInfo={showMediaInfo}
+              onLiveResize={handleLiveResize}
+              onResizeCommit={scheduleSave}
+              onPreview={openNodePreview}
+              onPatchNode={updateNode}
+              onGenerateNode={runGeneration}
+              onStopNode={stopGeneration}
+              onRunToolNode={runTool}
+              onOpenComposer={openComposer}
+              onMergeRelayVideos={onMergeRelayVideos}
+            />
+          ));
+        })()}
         {multiBounds ? (
           <div
             className="pointer-events-none absolute z-[5] rounded-2xl"

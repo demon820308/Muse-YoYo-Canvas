@@ -376,6 +376,7 @@ export const Contracts = definePrivilegedContracts({
       inputs: z.array(z.string().min(1)).min(2),
       outputDir: z.string().min(1),
       fileName: z.string().min(1).max(200),
+      trimSeamFrames: z.number().int().min(0).max(10).optional(),
     }),
     response: z.object({ path: z.string() }),
     capabilities: ["fs.read", "fs.write", "process.exec"],

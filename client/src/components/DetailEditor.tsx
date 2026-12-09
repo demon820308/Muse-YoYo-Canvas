@@ -13,6 +13,7 @@ import { useEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { StickyPanel } from "./StickyPanel";
 import { GenerationPanel } from "./GenerationPanel";
 import { ToolPanel } from "./ToolPanel";
+import { WorkflowPanel } from "./WorkflowPanel";
 import type { ToolRunOptions } from "./ToolNodeBody";
 import type { NodeRunFeedback } from "./run-feedback";
 import { IconTrash } from "../icons";
@@ -109,7 +110,17 @@ export function DetailEditor({
         </button>
       </div>
       ) : null}
-      {selectedNode.type === "text" ? (
+      {selectedNode.type === "workflow" ? (
+        <WorkflowPanel
+          key={selectedNode.id}
+          node={selectedNode}
+          references={selectedReferences}
+          onPatch={(patch) => updateNode(selectedNode.id, patch)}
+          onDisconnect={deleteEdge}
+          onRun={() => runGeneration(selectedNode)}
+          busy={genBusyId === selectedNode.id}
+        />
+      ) : selectedNode.type === "text" ? (
         <textarea
           ref={textAreaRef}
           value={selectedNode.content}

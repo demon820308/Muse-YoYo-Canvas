@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import logoUrl from "../assets/logo.png";
 import {
   IconCheck,
@@ -49,6 +49,8 @@ export function TopProjectBar(props: {
   bridgeSummary: BridgeSummary | null;
   bridgeSummaryTimeout: boolean;
   onOpenBridgeModal: () => void;
+  comfyConnected?: boolean;
+  onOpenComfyModal?: () => void;
   importReport: ImportReport | null;
   dismissImportReport: () => void;
 }) {
@@ -72,9 +74,58 @@ export function TopProjectBar(props: {
     bridgeSummary,
     bridgeSummaryTimeout,
     onOpenBridgeModal,
+    comfyConnected,
+    onOpenComfyModal,
     importReport,
     dismissImportReport,
   } = props;
+
+  const [sysStats, setSysStats] = useState<{
+    vramUsedGb: number;
+    vramTotalGb: number;
+    ramPercent: number;
+    cpuPercent: number;
+  } | null>(null);
+  const [freeing, setFreeing] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const loadStats = async () => {
+      try {
+        const resp = await fetch("/comfyui/system-stats");
+        if (resp.ok) {
+          const data = await resp.json();
+          if (alive && data && typeof data.vramTotalGb === "number") {
+            setSysStats(data);
+          }
+        }
+      } catch {
+        // ignore transient errors
+      }
+    };
+    void loadStats();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadStats();
+    }, 5000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const handleFreeMemory = async () => {
+    if (freeing) return;
+    setFreeing(true);
+    try {
+      const resp = await fetch("/comfyui/free-memory", { method: "POST" });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && typeof data.vramTotalGb === "number") setSysStats(data);
+      }
+    } finally {
+      setFreeing(false);
+    }
+  };
 
   return (
     <>
@@ -244,6 +295,44 @@ export function TopProjectBar(props: {
           </div>
         </div>
         <span className="flex-1" />
+        <div className="pointer-events-auto mr-1.5 flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] tabular-nums text-[var(--text)] shadow-sm">
+          <span>
+            VRAM {sysStats ? `${sysStats.vramUsedGb.toFixed(1)}/${sysStats.vramTotalGb.toFixed(1)}G` : "--"}
+          </span>
+          <span className="text-[var(--dim)]">·</span>
+          <span>RAM {sysStats ? `${sysStats.ramPercent}%` : "--"}</span>
+          {sysStats && sysStats.cpuPercent > 0 ? (
+            <>
+              <span className="text-[var(--dim)]">·</span>
+              <span>CPU {sysStats.cpuPercent}%</span>
+            </>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => void handleFreeMemory()}
+            disabled={freeing}
+            title="卸载模型并清理显存/内存"
+            className="ml-0.5 rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-[var(--text)] hover:bg-[var(--hover)] disabled:opacity-50"
+          >
+            {freeing ? "清理中…" : "清理"}
+          </button>
+        </div>
+        {onOpenComfyModal ? (
+          <button
+            type="button"
+            onClick={onOpenComfyModal}
+            className="hit-40 pointer-events-auto mr-1.5 flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] font-medium text-[var(--text)] shadow-sm transition-colors hover:bg-[var(--hover)]"
+            aria-label="ComfyUI 设置"
+            title="ComfyUI 本地引擎设置"
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                comfyConnected ? "bg-[var(--teal)]" : "bg-[var(--dim)]"
+              }`}
+            />
+            <span className="hidden sm:inline">ComfyUI</span>
+          </button>
+        ) : null}
         {(() => {
           const isLoading = bridgeSummary === null && !bridgeSummaryTimeout;
           const bState = bridgeSummary?.state ?? null;

@@ -44,17 +44,19 @@ export type ToolNodeType =
   | "audio-extract"
   | "video-compose"
   | "prompt-reverse"
-  | "image-mask";
+  | "image-mask"
+  | "llm-prompt";
 
 /** What each tool node needs connected into it, shown on the card/panel.
  * Wording follows the user's node spec sheets. */
 export const TOOL_INPUT_HINT: Record<ToolNodeType, string> = {
   "video-frames": "把视频节点连到左边；首帧从开头算，尾帧从末尾往前算",
-  "video-relay": "把视频节点连到左边；留空提示词将自动延续原视频画面",
+  "video-relay": "左边接视频节点，可点「AI 续写」或直接接力，也可连入 ComfyUI 工作流自动提取尾帧",
   "audio-extract": "把视频节点连到左边再点提取",
   "video-compose": "左边接一个视频节点 + 一个音频节点，再点合成",
   "prompt-reverse": "把图片节点或六宫格连到左边",
   "image-mask": "把图片节点连到左边，再点「绘制蒙版」",
+  "llm-prompt": "复用 YoYo Agent 模型：左边可连入图片/视频/文本，运行后自动在右侧生成提示词文本卡片",
 };
 
 /** The five prompt-reverse modes, in the node's spec order. */
@@ -197,7 +199,9 @@ export const SEQ_TYPE_LABEL: Record<NodeType, string> = {
   "video-compose": "视频配乐",
   "prompt-reverse": "逆推提示词",
   "image-mask": "绘制蒙版",
+  "llm-prompt": "AI 提示词",
   "sticky-note": "便签",
+  workflow: "ComfyUI工作流",
 };
 
 export const NODE_TYPE_LABEL: Record<NodeType, string> = {
@@ -213,7 +217,9 @@ export const NODE_TYPE_LABEL: Record<NodeType, string> = {
   "video-compose": "视频配乐",
   "prompt-reverse": "提示词逆推",
   "image-mask": "绘制蒙版",
+  "llm-prompt": "AI 提示词",
   "sticky-note": "便签",
+  workflow: "ComfyUI工作流",
 };
 
 export const STATUS_COLOR: Record<NodeStatus, string> = {

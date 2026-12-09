@@ -30,6 +30,8 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import type { Ctx } from "@hatch/space-sdk";
+import { eq } from "drizzle-orm";
+import * as schema from "../server/src/schema";
 import { Actions } from "../server/src/actions";
 import {
   claimBridgeJob,
@@ -304,9 +306,13 @@ async function handleResult(req: Request, deps: Deps, db: Db): Promise<Response>
     if (job.kind !== "text" && job.kind !== "prompt-reverse") {
       return json({ error: "job_kind_not_text" }, 422);
     }
-    let payload: { resultTitle?: string; agentTurnId?: string } = {};
+    let payload: { resultTitle?: string; agentTurnId?: string; fillNodePrompt?: boolean } = {};
     try {
-      payload = JSON.parse(job.payload) as { resultTitle?: string; agentTurnId?: string };
+      payload = JSON.parse(job.payload) as {
+        resultTitle?: string;
+        agentTurnId?: string;
+        fillNodePrompt?: boolean;
+      };
     } catch {
       payload = {};
     }
@@ -318,6 +324,30 @@ async function handleResult(req: Request, deps: Deps, db: Db): Promise<Response>
     if (!job.nodeId) return json({ error: "job_has_no_node" }, 422);
     const node = await getNodeRow(db, job.nodeId);
     if (!node) return json({ error: "node_not_found" }, 404);
+    if (payload.fillNodePrompt) {
+      let curCfg: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(node.content || "{}");
+        if (parsed && typeof parsed === "object") curCfg = parsed as Record<string, unknown>;
+      } catch {
+        curCfg = {};
+      }
+      curCfg.wrapPrompt = false;
+      await db
+        .update(schema.canvasNodes)
+        .set({
+          prompt: text,
+          content: JSON.stringify(curCfg),
+          status: "success",
+          genStatus: "done",
+          genError: null,
+          genStartedAt: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.canvasNodes.id, node.id));
+      await settleBridgeJob(db, jobId, "done");
+      return json({ jobId, status: "done" });
+    }
     const landedId = await attachResultNode(db, node, {
       type: "text",
       mediaBlobKey: null,

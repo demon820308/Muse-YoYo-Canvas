@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 // process never touch the real ./data directory.
 process.env.YOYO_LOCAL_ROOT ??= mkdtempSync(resolve(tmpdir(), "yoyo-agent-test-"));
 
-const { parseAgentJsonResponse, settleAgentBridgeTurn, matchEnabledSkills } = await import("../agent");
+const { parseAgentJsonResponse, settleAgentBridgeTurn, matchEnabledSkills, loadSkills, handleAgent } = await import("../agent");
 
 describe("local/agent parseAgentJsonResponse", () => {
   test("解析纯 JSON 与带 Markdown 代码块的 JSON", () => {
@@ -65,5 +65,25 @@ describe("local/agent parseAgentJsonResponse", () => {
       "storyboard-3cut",
     ]);
     expect(matchEnabledSkills(skills, "用 $disabled-skill")).toEqual([]);
+  });
+
+  test("loadSkills 默认包含内置 minimax-h3 且不可删除", async () => {
+    const skills = loadSkills();
+    const h3 = skills.find((s) => s.slug === "minimax-h3");
+    expect(h3).toBeDefined();
+    expect(h3?.builtin).toBe(true);
+    expect(h3?.enabled).toBe(true);
+    expect(h3?.instructions).toContain("integrated_multimodal_description");
+
+    const res = await handleAgent(
+      new Request("http://localhost/agent/skills/delete", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: h3!.id }),
+      }),
+      new URL("http://localhost/agent/skills/delete"),
+      { db: {} as never },
+    );
+    expect(res.status).toBe(400);
   });
 });

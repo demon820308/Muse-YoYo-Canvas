@@ -455,6 +455,7 @@ export const mediaVideoHandlers = {
     inputs: string[];
     outputDir: string;
     fileName: string;
+    trimSeamFrames?: number;
   }) => {
     if (args.inputs.length < 2) {
       throw new Error("mergeVideos: need at least 2 input videos");
@@ -521,18 +522,27 @@ export const mediaVideoHandlers = {
 
     const filterParts: string[] = [];
     const concatInputs: string[] = [];
+    const seamTrim = Math.max(0, Math.min(10, Math.trunc(args.trimSeamFrames ?? 0)));
     infos.forEach((info, i) => {
-      filterParts.push(
-        `[${i}:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v${i}]`,
-      );
+      let vChain = `[${i}:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p`;
+      if (seamTrim > 0 && i > 0) {
+        vChain += `,trim=start_frame=${seamTrim},setpts=PTS-STARTPTS`;
+      }
+      filterParts.push(`${vChain}[v${i}]`);
       if (anyAudio) {
         if (info.hasAudio) {
-          filterParts.push(
-            `[${i}:a]aformat=sample_rates=44100:channel_layouts=stereo[a${i}]`,
-          );
+          let aChain = `[${i}:a]aformat=sample_rates=44100:channel_layouts=stereo`;
+          if (seamTrim > 0 && i > 0) {
+            aChain += `,atrim=start=${(seamTrim / 30).toFixed(4)},asetpts=PTS-STARTPTS`;
+          }
+          filterParts.push(`${aChain}[a${i}]`);
         } else {
+          const dur =
+            seamTrim > 0 && i > 0
+              ? Math.max(0.05, info.durationSeconds - seamTrim / 30)
+              : Math.max(0.1, info.durationSeconds);
           filterParts.push(
-            `anullsrc=channel_layout=stereo:sample_rate=44100:d=${Math.max(0.1, info.durationSeconds).toFixed(3)}[a${i}]`,
+            `anullsrc=channel_layout=stereo:sample_rate=44100:d=${dur.toFixed(3)}[a${i}]`,
           );
         }
         concatInputs.push(`[v${i}][a${i}]`);

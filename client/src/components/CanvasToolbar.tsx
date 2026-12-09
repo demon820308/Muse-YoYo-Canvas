@@ -34,6 +34,7 @@ IconType,
 IconUndo,
 IconUpload,
 IconVideo,
+IconWorkflow,
 } from "../icons";
 import type { NodeType, ToolNodeType } from "../types";
 
@@ -43,7 +44,7 @@ export type BackgroundMode = "dots" | "lines" | "blank";
 
 /** Popup entries: the four tool nodes plus the sticky note. */
 export type ExtensionEntry = {
-  type: ToolNodeType | "sticky-note";
+  type: ToolNodeType | "sticky-note" | "workflow";
   label: string;
 };
 
@@ -152,6 +153,8 @@ export function CanvasToolbar({
         return "音频";
       case "config":
         return "配置";
+      case "workflow":
+        return "ComfyUI工作流";
       case "group":
         return "分组";
       case "extensions":
@@ -281,6 +284,7 @@ export function CanvasToolbar({
           {addBtn("video", "视频", <IconVideo size={17} />)}
           {addBtn("audio", "音频", <IconMusic size={17} />)}
           {addBtn("config", "配置", <IconConfig size={17} />)}
+          {addBtn("workflow", "ComfyUI工作流", <IconWorkflow size={17} />)}
           {addBtn("group", "分组", <IconGroup size={17} />)}
           {extensionTypes.length
             ? btn("extensions", {

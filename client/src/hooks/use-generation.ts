@@ -275,25 +275,27 @@ const runGeneration = useCallback(
           ? (readExplicitNodeMaskMode(node.id) ?? undefined)
           : undefined;
       const res =
-        node.type === "config"
-          ? await api.runConfigNode({
-              projectId: pid,
-              nodeId: node.id,
-              maskMode,
-            })
-          : node.type === "video"
-            ? await api.generateVideo({
+        node.type === "workflow"
+          ? await api.runWorkflowNode({ projectId: pid, nodeId: node.id })
+          : node.type === "config"
+            ? await api.runConfigNode({
                 projectId: pid,
                 nodeId: node.id,
-                duration: node.genDuration ?? VIDEO_SECONDS_DEFAULT,
+                maskMode,
               })
-            : node.type === "audio"
-              ? await api.generateAudio({ projectId: pid, nodeId: node.id })
-              : await api.generateImage({
+            : node.type === "video"
+              ? await api.generateVideo({
                   projectId: pid,
                   nodeId: node.id,
-                  maskMode,
-                });
+                  duration: node.genDuration ?? VIDEO_SECONDS_DEFAULT,
+                })
+              : node.type === "audio"
+                ? await api.generateAudio({ projectId: pid, nodeId: node.id })
+                : await api.generateImage({
+                    projectId: pid,
+                    nodeId: node.id,
+                    maskMode,
+                  });
       if (res.status === "done") {
         showToast("生成完成");
         settleRunFeedback(node.id, "done");
@@ -369,6 +371,7 @@ const runTool = useCallback(
               : "extract";
     beginRunFeedback(node.id, runKey);
     setGenBusyId(node.id);
+    let keepWorking = false;
     try {
       await flushSave();
       const res = await api.runToolNode({
@@ -381,6 +384,7 @@ const runTool = useCallback(
         settleRunFeedback(node.id, "done");
         void queryClient.invalidateQueries({ queryKey: ["assets"] });
       } else if (res.status === "working") {
+        keepWorking = true;
         showToast("已提交后台处理，完成后结果会自动上板");
       } else {
         showToast(`工具运行失败：${res.error ?? "未知原因"}`);
@@ -390,14 +394,17 @@ const runTool = useCallback(
       showToast("工具运行请求失败，请稍后重试");
       settleRunFeedback(node.id, "failed");
     } finally {
-      if (!runFeedbackRef.current[node.id]?.activeKey) {
+      if (!keepWorking) {
         inFlightRunsRef.current.delete(node.id);
+        if (runFeedbackRef.current[node.id]?.activeKey) {
+          clearRunFeedback(node.id);
+        }
       }
       setGenBusyId(null);
       void refreshGraphFromServer();
     }
   },
-  [beginRunFeedback, flushSave, queryClient, refreshGraphFromServer, settleRunFeedback, showToast],
+  [beginRunFeedback, clearRunFeedback, flushSave, queryClient, refreshGraphFromServer, settleRunFeedback, showToast],
 );
 
 /** Clear local run-feedback and node running status immediately when a

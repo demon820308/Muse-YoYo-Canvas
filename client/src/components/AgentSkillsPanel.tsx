@@ -9,6 +9,7 @@ export type StoredAgentSkill = {
   defaultPrompt: string;
   instructions: string;
   enabled: boolean;
+  builtin?: boolean;
   updatedAt: number;
 };
 
@@ -40,6 +41,42 @@ export function AgentSkillsPanel({
   const [instructions, setInstructions] = useState("");
   const [saving, setSaving] = useState(false);
   const [extracting, setExtracting] = useState<"canvas" | "conversation" | null>(null);
+  const [githubUrl, setGithubUrl] = useState("");
+  const [localSkillPath, setLocalSkillPath] = useState("");
+  const [importing, setImporting] = useState<"github" | "local" | null>(null);
+
+  const handleImport = async (kind: "github" | "local") => {
+    const val = (kind === "github" ? githubUrl : localSkillPath).trim();
+    if (!val || importing) return;
+    setImporting(kind);
+    try {
+      const resp = await fetch(
+        kind === "github" ? "/agent/skills/import-github" : "/agent/skills/import-local",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(kind === "github" ? { url: val } : { path: val }),
+        },
+      );
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        count?: number;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        showToast(data.error || "导入失败");
+        return;
+      }
+      if (kind === "github") setGithubUrl("");
+      else setLocalSkillPath("");
+      await onRefresh();
+      showToast(`成功导入 ${data.count ?? 1} 个 Skill`);
+    } catch {
+      showToast("导入请求失败");
+    } finally {
+      setImporting(null);
+    }
+  };
 
   const openNew = () => {
     setEditingId(null);
@@ -184,6 +221,43 @@ export function AgentSkillsPanel({
         </button>
       </div>
 
+      <div className="space-y-1.5">
+        <div className="flex gap-1.5">
+          <input
+            type="text"
+            value={githubUrl}
+            onChange={(e) => setGithubUrl(e.target.value)}
+            placeholder="粘贴 GitHub 仓库或 SKILL.md 链接导入…"
+            className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1 text-[11px] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          />
+          <button
+            type="button"
+            disabled={importing !== null || !githubUrl.trim()}
+            onClick={() => void handleImport("github")}
+            className="shrink-0 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-40"
+          >
+            {importing === "github" ? "导入中…" : "导入"}
+          </button>
+        </div>
+        <div className="flex gap-1.5">
+          <input
+            type="text"
+            value={localSkillPath}
+            onChange={(e) => setLocalSkillPath(e.target.value)}
+            placeholder="粘贴本地目录或 SKILL.md 文件路径导入…"
+            className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1 text-[11px] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          />
+          <button
+            type="button"
+            disabled={importing !== null || !localSkillPath.trim()}
+            onClick={() => void handleImport("local")}
+            className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-40"
+          >
+            {importing === "local" ? "导入中…" : "本地导入"}
+          </button>
+        </div>
+      </div>
+
       {formOpen ? (
         <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
           <div className="flex items-center justify-between">
@@ -277,6 +351,11 @@ export function AgentSkillsPanel({
                 <span className="rounded bg-[var(--hover)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
                   ${s.slug}
                 </span>
+                {s.builtin ? (
+                  <span className="rounded bg-[var(--hover)] px-1.5 py-0.5 text-[10px] text-[var(--dim)]">
+                    内置
+                  </span>
+                ) : null}
                 <span className="flex-1" />
                 <button
                   type="button"
@@ -303,21 +382,25 @@ export function AgentSkillsPanel({
                     使用
                   </button>
                 ) : null}
-                <button
-                  type="button"
-                  onClick={() => openEdit(s)}
-                  className="rounded-lg border border-[var(--border)] px-2 py-0.5 text-[11px] hover:bg-[var(--hover)]"
-                >
-                  编辑
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDelete(s.id)}
-                  className="flex h-6 w-6 items-center justify-center rounded-lg text-[var(--dim)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                  aria-label="删除 Skill"
-                >
-                  <IconTrash size={12} />
-                </button>
+                {!s.builtin ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openEdit(s)}
+                      className="rounded-lg border border-[var(--border)] px-2 py-0.5 text-[11px] hover:bg-[var(--hover)]"
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(s.id)}
+                      className="flex h-6 w-6 items-center justify-center rounded-lg text-[var(--dim)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                      aria-label="删除 Skill"
+                    >
+                      <IconTrash size={12} />
+                    </button>
+                  </>
+                ) : null}
               </div>
             </div>
           ))}

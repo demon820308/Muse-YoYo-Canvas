@@ -306,6 +306,15 @@ export const IconVideoRelay = (p: { size?: number; className?: string }) => (
   </Svg>
 );
 
+export const IconWorkflow = (p: { size?: number; className?: string }) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="7" height="6" rx="1.5" />
+    <rect x="14" y="4" width="7" height="6" rx="1.5" />
+    <rect x="8.5" y="14" width="7" height="6" rx="1.5" />
+    <path d="M6.5 10v2a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2v-2" />
+  </Svg>
+);
+
 export const NODE_TYPE_ICON: Record<
   string,
   (p: { size?: number; className?: string }) => ReactNode
@@ -322,7 +331,9 @@ export const NODE_TYPE_ICON: Record<
   "video-compose": IconCompose,
   "prompt-reverse": IconReverse,
   "image-mask": (p) => <IconBrush {...p} />,
+  "llm-prompt": (p) => <IconSpark {...p} />,
   "sticky-note": IconStickyNote,
+  workflow: IconWorkflow,
 };
 
 export const IconUpload = (p: { size?: number; className?: string }) => (

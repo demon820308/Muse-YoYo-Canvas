@@ -15,6 +15,10 @@ import {
   INFERENCE_TIMEOUT_SECS,
   type GenDispatch,
 } from "./generation-dispatch";
+import { callAgentLlm } from "../../../local/agent";
+import { dispatchComfyGenerationForMediaNode } from "./comfyui-workflows";
+import * as schema from "../schema";
+import { eq } from "drizzle-orm";
 
 // Tool nodes (runToolNode): deterministic media tools over connected
 // inputs, executed through the ffmpeg sidecar — no model generation.
@@ -127,7 +131,7 @@ export async function imageSourceFile(
   return { node, project, filePath: expandHome(node.filePath) };
 }
 
-async function resolveUsableFile(
+export async function resolveUsableFile(
   ctx: Ctx,
   db: Db,
   project: ProjectRow,
@@ -243,6 +247,12 @@ export type ToolRunOptions = {
   lastOffsetSec?: number;
   loopAudio?: boolean;
   reverseMode?: "concise" | "chinese" | "detailed" | "english" | "grid";
+  relayAction?: "ai-prompt";
+  h3Format?: boolean;
+  noDialogue?: boolean;
+  videoEngine?: "muse" | "comfyui";
+  workflowId?: string;
+  llmProfileId?: string;
 };
 
 /** 视频抽帧 / 提取音频分支（共用连入视频的定位与校验，再按节点类型分流）。批次 S2 从 runToolDispatch 整段提取，分支逻辑逐字不变。*/
@@ -274,7 +284,7 @@ async function runFramesExtractTool(
     const frames = await ctx.executePrivileged(Contracts.extractFrames, {
       input: found.filePath,
       outputDir: outDir,
-      baseName: `frames-${tag}`,
+      baseName: `frames-${tag}-${Date.now()}`,
       mode: options.framesAction ?? "all",
       firstOffsetSec: options.firstOffsetSec ?? 0,
       lastOffsetSec: options.lastOffsetSec ?? 0.05,
@@ -310,7 +320,7 @@ async function runFramesExtractTool(
   const extracted = await ctx.executePrivileged(Contracts.extractAudio, {
     input: found.filePath,
     outputDir: outDir,
-    fileName: `audio-${tag}.mp3`,
+    fileName: `audio-${tag}-${Date.now()}.mp3`,
   });
   await attachProducedFile(ctx, db, node, {
     filePath: extracted.path,
@@ -339,7 +349,7 @@ async function runVideoComposeTool(
     videoInput: videoFound.filePath,
     audioInput: audioFound.filePath,
     outputDir: outDir,
-    fileName: `composed-${tag}.mp4`,
+    fileName: `composed-${tag}-${Date.now()}.mp4`,
     loopAudio: options.loopAudio ?? true,
   });
   const resultId = await attachProducedFile(ctx, db, node, {
@@ -515,6 +525,32 @@ async function runPromptReverseTool(
     },
   } as const;
   const modeSpec = REVERSE_MODES[reverseMode];
+  const llmProfileId = (options.llmProfileId ?? "").trim();
+  if (llmProfileId && llmProfileId !== "muse") {
+    const text = await callAgentLlm({
+      systemPrompt: "你是一位图片分析师，擅长把图片逆推成生图提示词与详细画面描述",
+      userText: [`请仔细看这张图片，按下面的要求输出：`, modeSpec.instruction].join("\n"),
+      images: [
+        {
+          label: image.title || "image",
+          mimeType: sendMimeType,
+          base64: file.dataBase64,
+        },
+      ],
+      profileId: llmProfileId,
+    });
+    await attachResultNode(db, node, {
+      type: "text",
+      mediaBlobKey: null,
+      mimeType: null,
+      filePath: null,
+      title: `${image.title || "图片"} · ${modeSpec.label}`,
+      content: text,
+      prompt: text,
+    });
+    return { status: "done", error: null };
+  }
+
   let result: { text: string };
   try {
     result = await ctx.inference.complete(
@@ -582,20 +618,128 @@ async function runPromptReverseTool(
   return { status: "done", error: null };
 }
 
+const AUDIO_CUE_RE =
+  /(?:声音|音色|嗓音|女声|男声|童声|口音|语调|语速|旁白|配音|台词|说话|音乐|配乐|BGM|背景音|环境音|音效|voice|vocal|tone|timbre|accent|music|bgm|sound|audio|sfx|dialogue|narrator)/i;
+const VOCAL_CUE_RE =
+  /(?:嗓音|女声|男声|童声|口音|语调|语速|旁白|配音|台词|说话|人声|对白|voice|vocal|timbre|accent|dialogue|narrator|speech|spoken)/i;
+const NO_DIALOGUE_PRESENT_RE =
+  /(?:no\s+dialogue|no\s+speech|no\s+spoken|remain\s+silent|无对白|无人声)/i;
+const H3_SOUNDSCAPE_RE =
+  /(overall_soundscape:\s*[^\n]*(?:\n(?!(?:integrated_multimodal_description|non_diegetic_music):)[^\n]*)*)/i;
+const STRUCTURED_KEY_RE =
+  /^(?:[-*•]\s*)?["']?[a-zA-Z][a-zA-Z0-9_-]{1,32}["']?\s*[:=]\s*/;
+
+export function parseVideoRelayConfig(content: string | null | undefined): {
+  lastOffsetSec: number;
+  wrapPrompt: boolean;
+  h3Format: boolean;
+  noDialogue: boolean;
+  legacyPrompt: string;
+} {
+  const raw = (content ?? "").trim();
+  if (raw.startsWith("{")) {
+    try {
+      const obj = JSON.parse(raw) as Record<string, unknown>;
+      if (obj && typeof obj === "object") {
+        const offset = Number(obj.lastOffsetSec ?? 0.05);
+        return {
+          lastOffsetSec: Number.isFinite(offset) && offset >= 0 ? offset : 0.05,
+          wrapPrompt: obj.wrapPrompt !== false,
+          h3Format: Boolean(obj.h3Format),
+          noDialogue: Boolean(obj.noDialogue),
+          legacyPrompt: "",
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    lastOffsetSec: 0.05,
+    wrapPrompt: true,
+    h3Format: false,
+    noDialogue: false,
+    legacyPrompt: raw,
+  };
+}
+
+export function extractAudioCues(
+  prevPrompt: string,
+  maxLen = 480,
+  excludeVocal = false,
+): string {
+  const raw = prevPrompt.trim();
+  if (!raw) return "";
+  const parts = raw
+    .split(/[\n。；;，]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const picked: string[] = [];
+  const seen = new Set<string>();
+  for (const p of parts) {
+    if (!AUDIO_CUE_RE.test(p)) continue;
+    if (excludeVocal && VOCAL_CUE_RE.test(p)) continue;
+    const cleaned = p
+      .replace(STRUCTURED_KEY_RE, "")
+      .replace(/^["'`\s]+|["'`\s]+$/g, "");
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      picked.push(cleaned);
+    }
+  }
+  if (picked.length === 0) return "";
+  const joiner = /[A-Za-z]/.test(raw) && !/[\u4e00-\u9fff]/.test(raw) ? "; " : "；";
+  let out = "";
+  for (const seg of picked) {
+    const cand = out ? `${out}${joiner}${seg}` : seg;
+    if (cand.length <= maxLen) {
+      out = cand;
+    } else if (!out) {
+      out = seg.slice(0, maxLen);
+      break;
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+export function injectNoDialogue(text: string, isH3 = false): string {
+  const base = text.trim();
+  if (!base) return "";
+  if (NO_DIALOGUE_PRESENT_RE.test(base)) return base;
+  if (isH3 || H3_SOUNDSCAPE_RE.test(base)) {
+    return base.replace(
+      H3_SOUNDSCAPE_RE,
+      "$1 No dialogue, no spoken voice, characters remain completely silent.",
+    );
+  }
+  return `${base}, no dialogue, no spoken voice, characters remain silent`;
+}
+
 /** Build the continuation prompt for 视频接力, anchoring on the extracted
  * last frame without repeating the previous video's completed actions. */
 export function buildVideoRelayPrompt(
   userPrompt: string,
-  _sourcePrompt = "",
+  sourcePrompt = "",
+  wrapPrompt = true,
+  noDialogue = false,
 ): string {
   const user = userPrompt.trim();
-  if (user) {
-    return `紧接参考图（原视频尾帧）画面自然续接：${user}。保持人物外观、画风、光影与场景连贯一致。`;
+  const audioCues = extractAudioCues(sourcePrompt, 480, noDialogue);
+  if (!wrapPrompt && user) {
+    const isH3 = H3_SOUNDSCAPE_RE.test(user);
+    return noDialogue ? injectNoDialogue(user, isH3) : user;
   }
-  return `紧接参考图（原视频尾帧）的画面构图、人物外观、光影色调与场景，顺畅自然地延续当前状态并继续演绎后续细微动作与镜头运动，保持画面连贯、节奏自然，不要重复前段已完成的动作，也不要突兀跳切。`;
+  const audioSuffix = audioCues ? `；保持声音、音色与背景音乐/音效风格一致（${audioCues}）` : "";
+  const silentSuffix = noDialogue ? "；所有角色保持沉默，无人物对白或人声" : "";
+  if (user) {
+    return `紧接参考图（原视频尾帧）画面自然续接：${user}。保持人物外观、画风、光影与场景连贯一致${audioSuffix}${silentSuffix}。`;
+  }
+  return `紧接参考图（原视频尾帧）的画面构图、人物外观、光影色调与场景，顺畅自然地延续当前状态并继续演绎后续细微动作与镜头运动，保持画面连贯、节奏自然，不要重复前段已完成的动作，也不要突兀跳切${audioSuffix}${silentSuffix}。`;
 }
 
-/** 视频接力分支：抽取连入视频尾帧，以尾帧为首帧参考 + 续接提示词发起视频生成。*/
+/** 视频接力分支：支持 AI 看尾帧续写提示词（relayAction="ai-prompt"）或抽取尾帧走 Muse 视频生成。*/
 async function runVideoRelayTool(
   ctx: Ctx,
   db: Db,
@@ -609,42 +753,290 @@ async function runVideoRelayTool(
   const found = await usableFileInput(ctx, db, project, inputs, "video", "视频接力");
   if ("error" in found) return toolFail(db, node.id, found.error);
   const video = found.row;
+  const relayCfg = parseVideoRelayConfig(node.content);
+  const lastOffset = options.lastOffsetSec ?? relayCfg.lastOffsetSec;
   const frames = await ctx.executePrivileged(Contracts.extractFrames, {
     input: found.filePath,
     outputDir: outDir,
-    baseName: `relay-${tag}`,
+    baseName: `relay-${tag}-${Date.now()}`,
     mode: "last",
     firstOffsetSec: 0,
-    lastOffsetSec: options.lastOffsetSec ?? 0.05,
+    lastOffsetSec: lastOffset,
     gridCols: 3,
     gridRows: 2,
     gridAuto: false,
   });
   if (!frames.lastPath) {
-    return toolFail(db, node.id, "未能从原视频提取到尾");
+    return toolFail(db, node.id, "未能从原视频提取到尾帧");
   }
-  const rawOwn = (node.prompt || node.content).trim();
-  const context = await buildGenerationContext(db, node, rawOwn);
+
+  const textParts = inputs
+    .filter((rn) => rn.type === "text" || rn.type === "sticky-note" || rn.type === "config")
+    .map((rn) => (rn.prompt || rn.content || "").trim())
+    .filter(Boolean);
+  const ownPrompt = [(node.prompt || relayCfg.legacyPrompt).trim(), ...textParts]
+    .filter(Boolean)
+    .join("\n");
+
+  if (options.relayAction === "ai-prompt") {
+    const h3Format = options.h3Format ?? relayCfg.h3Format;
+    const noDialogue = options.noDialogue ?? relayCfg.noDialogue;
+    const silentRule = h3Format
+      ? noDialogue
+        ? "所有角色全程保持沉默，严禁编写任何人物对白、旁白或人声，并在 overall_soundscape 中明确写明无对白（No dialogue, no spoken voice）；"
+        : ""
+      : noDialogue
+        ? "所有角色全程保持沉默，严禁编写任何人物对白、旁白、张嘴说话或人声描述；"
+        : "仅当前段明确包含台词、旁白或背景音乐时才延续对应声音，否则不要强行加入人声说话；";
+    const sysPrompt = h3Format
+      ? `你是严格遵循 MiniMax H3 提示词规范的 AI 视频续写专家。请仔细观察提供的原视频尾帧图片（作为下一段 I2VA 视频的首帧参考），结合前段视频提示词与用户续接方向，严格按照 Active Skill Packs 中 minimax-h3 的 I2VA 格式编写下一段续接提示词。要求：包含首帧对齐指令与 integrated_multimodal_description、overall_soundscape、non_diegetic_music 三个字段（英文描述，保留原语言台词/歌词）；${silentRule}紧接尾帧当前姿态、光影、人物外观与场景继续推进后续动作与运镜，不要重复前段已完成的动作；只输出最终 H3 提示词正文，不要任何解释或多余寒暄。`
+      : `你是专业的 AI 视频续写提示词专家。请仔细观察提供的原视频尾帧图片，结合前段视频提示词与用户续接方向，编写一段可直接用于图生视频（I2V）模型的下一段续接提示词。要求：紧接尾帧画面当前姿态、光影、人物外观与场景继续推进后续动作与运镜；不要重复前段已经完成的动作；${silentRule}只输出最终提示词正文，不要任何解释或多余寒暄。`;
+    const parts = ["请根据这张原视频尾帧编写下一段视频的续接提示词。"];
+    const prevPrompt = (video.prompt || video.content || "").trim();
+    if (prevPrompt) parts.push(`前段视频提示词：\n${prevPrompt}`);
+    if (ownPrompt) parts.push(`用户续接方向 / 参考文本：\n${ownPrompt}`);
+    const userText = parts.join("\n\n");
+    const llmProfileId = (options.llmProfileId ?? "").trim();
+
+    if (llmProfileId === "muse") {
+      await queueNodeForBridge(db, node, {
+        kind: "prompt-reverse",
+        payload: {
+          prompt: userText,
+          system: sysPrompt,
+          imageFilePath: frames.lastPath,
+          fillNodePrompt: true,
+        },
+      });
+      return { status: "working", error: null };
+    }
+
+    const imgFile = await ctx.executePrivileged(Contracts.readMediaFile, {
+      path: frames.lastPath,
+    });
+    const llmText = await callAgentLlm({
+      systemPrompt: sysPrompt,
+      userText,
+      images: [
+        {
+          label: `${video.title || "原视频"} · 尾帧`,
+          mimeType: imgFile.contentType,
+          base64: imgFile.dataBase64,
+        },
+      ],
+      profileId: llmProfileId || null,
+      skillNames: h3Format ? ["minimax-h3"] : [],
+    });
+    const nextCfg = { ...relayCfg, wrapPrompt: false };
+    await db
+      .update(schema.canvasNodes)
+      .set({
+        prompt: llmText,
+        content: JSON.stringify(nextCfg),
+        status: "success",
+        genStatus: "done",
+        genError: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.canvasNodes.id, node.id));
+    return { status: "done", error: null };
+  }
+
+  const context = await buildGenerationContext(db, node, ownPrompt);
   const relayPrompt = buildVideoRelayPrompt(
     context.prompt,
     video.prompt || video.content || "",
+    relayCfg.wrapPrompt,
+    relayCfg.noDialogue,
   );
   const effectiveRatio =
     node.genRatio && node.genRatio !== "auto" ? node.genRatio : video.genRatio;
+  const relayRefs = [
+    {
+      nodeId: video.id,
+      type: "image" as const,
+      title: `${video.title || "原视频"} · 尾帧`,
+      text: "",
+      filePath: frames.lastPath,
+      hasMedia: true,
+    },
+  ];
+  if (options.videoEngine === "comfyui") {
+    return await dispatchComfyGenerationForMediaNode({
+      ctx,
+      db,
+      node,
+      kind: "video",
+      prompt: relayPrompt,
+      refs: relayRefs,
+      workflowId: options.workflowId ?? null,
+      inPlaceLanding: false,
+    });
+  }
   return await dispatchVideoGeneration(ctx, db, node, {
     prompt: relayPrompt,
-    extraImageRefs: [
-      {
-        nodeId: video.id,
-        type: "image",
-        title: `${video.title || "原视"} · 尾帧`,
-        text: "",
-        filePath: frames.lastPath,
-        hasMedia: true,
-      },
-    ],
+    extraImageRefs: relayRefs,
     genRatio: effectiveRatio,
   });
+}
+
+/** AI 提示词节点：复用 YoYo Agent 模型，支持反推 / 扩写 / 三视图 / 技能或自定义，支持 <<<SPLIT>>> 拆分多卡。*/
+async function runLlmPromptTool(
+  ctx: Ctx,
+  db: Db,
+  node: NodeRow,
+  project: ProjectRow,
+  inputs: NodeRow[],
+  outDir: string,
+  tag: string,
+): Promise<GenDispatch> {
+  let cfg: {
+    mode?: string;
+    profileId?: string;
+    skillNames?: string[];
+    threeViewPreset?: "normal" | "ghost";
+    prompts?: Record<string, string>;
+  } = {};
+  const rawContent = (node.content ?? "").trim();
+  if (rawContent.startsWith("{")) {
+    try {
+      const obj = JSON.parse(rawContent) as typeof cfg;
+      if (obj && typeof obj === "object") cfg = obj;
+    } catch {
+      // ignore malformed json
+    }
+  }
+  const llmImages: Array<{ label?: string; mimeType: string; base64: string }> = [];
+  const llmTexts: string[] = [];
+
+  for (const inp of inputs) {
+    if (inp.type === "image" || inp.type === "image-mask") {
+      const resolved = await resolveUsableFile(ctx, db, project, inp);
+      if (resolved) {
+        const f = await ctx.executePrivileged(Contracts.readMediaFile, {
+          path: resolved.filePath,
+        });
+        llmImages.push({
+          label: inp.title || "参考图",
+          mimeType: f.contentType,
+          base64: f.dataBase64,
+        });
+      }
+    } else if (inp.type === "video") {
+      const resolved = await resolveUsableFile(ctx, db, project, inp);
+      if (resolved) {
+        try {
+          const frames = await ctx.executePrivileged(Contracts.extractFrames, {
+            input: resolved.filePath,
+            outputDir: outDir,
+            baseName: `llm-${tag}-${inp.id.slice(0, 6)}`,
+            mode: "first",
+            firstOffsetSec: 0,
+            lastOffsetSec: 0.05,
+            gridCols: 3,
+            gridRows: 2,
+            gridAuto: false,
+          });
+          if (frames.firstPath) {
+            const f = await ctx.executePrivileged(Contracts.readMediaFile, {
+              path: frames.firstPath,
+            });
+            llmImages.push({
+              label: `${inp.title || "视频"} · 首帧`,
+              mimeType: f.contentType,
+              base64: f.dataBase64,
+            });
+          }
+        } catch {
+          // best-effort frame extraction
+        }
+      }
+    } else if (inp.type === "text" || inp.type === "sticky-note" || inp.type === "config") {
+      const t = (inp.prompt || inp.content || "").trim();
+      if (t) llmTexts.push(t);
+    }
+  }
+
+  const mode =
+    cfg.mode === "reverse" ||
+    cfg.mode === "expand" ||
+    cfg.mode === "three-view" ||
+    cfg.mode === "custom"
+      ? cfg.mode
+      : llmImages.length > 0
+        ? "reverse"
+        : "expand";
+  const threeViewPreset = cfg.threeViewPreset === "ghost" ? "ghost" : "normal";
+  const activeInstruction = (
+    (cfg.prompts && typeof cfg.prompts === "object" ? cfg.prompts[mode] : undefined) ??
+    node.prompt ??
+    ""
+  ).trim();
+  const skillNames = Array.isArray(cfg.skillNames) ? cfg.skillNames.filter(Boolean) : [];
+
+  const threeViewPrompts: Record<"normal" | "ghost", string> = {
+    normal:
+      "你是严格遵循 yoyo-lira 写实角色设定规范的 AI 提示词专家。请根据输入参考图及用户要求，用流畅自然的中文散文（1000 汉字以内，纯正向描述、禁止使用否定词堆砌或手绘/原画/设定集等插画词）编写【正常三视图 · 16:9 写实角色设定卡】中文提示词，同一张无分割线平坦中性灰棚拍背景上横向并排展示：左侧特写头像面板、中间正面全身面板、右侧背面全身面板，锁定同一人物身份与服装材质，只输出最终中文提示词正文。",
+    ghost:
+      "你是严格遵循 yoyo-lira-nohead（幽灵人台 / 无头三视图变体）规范的 AI 提示词专家。请根据输入参考图及用户要求，用流畅自然的中文散文（1000 汉字以内，纯正向描述）编写【幽灵人台（无头）三视图 · 16:9 写实角色设定卡】中文提示词：左侧特写头像面板、中间正面全身面板为无头无脖子的隐形穿着者幽灵人台撑起同款服装、右侧背面全身面板保留头部记录背面发型与服装背部，只输出最终中文提示词正文。",
+  };
+
+  const sysPrompts: Record<string, string> = {
+    reverse:
+      "你是专业 AI 绘画与视频提示词专家。请仔细观察输入图片，反推出可直接用于 ComfyUI 或生图/生视频模型的高质量提示词（包含主体、构图、光线、镜头、风格与细节），只输出最终提示词正文，不要多余寒暄。",
+    expand:
+      "你是专业 AI 提示词优化专家。请将用户的简短想法或草稿扩写润色为细节丰富、画面感强、可直接用于生成的高质量提示词，只输出最终提示词正文，不要多余寒暄。",
+    "three-view": threeViewPrompts[threeViewPreset],
+    custom:
+      "你是专业 AI 提示词与分镜助手。请严格按照用户的自定义指令与输入内容生成高质量结果，只输出最终结果正文，不要多余寒暄。",
+  };
+
+  let sysBase: string;
+  if (mode === "custom" && skillNames.length > 0) {
+    sysBase =
+      "你是一个严格遵循 Skill 规范的 AI 提示词助手。请严格按照下方 Active Skill Packs 中的规则、模板、数量与输出格式要求完成任务，不要擅自删减或合并条目。如果任务需要输出多条彼此独立的提示词（例如多个分镜或视频提示词），请在每条独立提示词之间使用单独一行的 `<<<SPLIT>>>` 分隔；若只需单条结果则不要输出分隔符。";
+  } else {
+    sysBase = sysPrompts[mode] ?? sysPrompts.custom!;
+    if (skillNames.length > 0 && mode !== "three-view") {
+      sysBase +=
+        "\n\n重要：用户已显式指定以下 Skill 技能规范，请优先严格遵循 Active Skill Packs 中的模板、结构、数量与约束。若 Skill 要求输出多条独立提示词，请在每条之间用单独一行的 `<<<SPLIT>>>` 分隔。";
+    }
+  }
+
+  const parts: string[] = [];
+  if (activeInstruction) parts.push(`指令：${activeInstruction}`);
+  if (llmTexts.length > 0) parts.push(`参考文本：\n${llmTexts.join("\n---\n")}`);
+  if (parts.length === 0) parts.push("请根据输入图片反推高质量生成提示词。");
+
+  const resultText = await callAgentLlm({
+    systemPrompt: sysBase,
+    userText: parts.join("\n\n"),
+    images: llmImages,
+    profileId: cfg.profileId || null,
+    skillNames: mode === "three-view" ? [] : skillNames,
+  });
+
+  const segments = resultText
+    .split("<<<SPLIT>>>")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const finalSegments = segments.length > 0 ? segments : [resultText];
+  const baseTitle = node.title || "AI 提示词";
+  for (let i = 0; i < finalSegments.length; i++) {
+    const seg = finalSegments[i]!;
+    const cardTitle =
+      finalSegments.length === 1 ? `${baseTitle} · 结果` : `${baseTitle} · ${i + 1}`;
+    await attachResultNode(db, node, {
+      type: "text",
+      mediaBlobKey: null,
+      mimeType: null,
+      filePath: null,
+      title: cardTitle,
+      content: seg,
+      prompt: seg,
+    });
+  }
+  return { status: "done", error: null };
 }
 
 export async function runToolDispatch(
@@ -654,7 +1046,7 @@ export async function runToolDispatch(
   options: ToolRunOptions = {},
 ): Promise<GenDispatch> {
   const project = await getProjectRow(db, node.projectId);
-  if (!project) return toolFail(db, node.id, "项目不存");
+  if (!project) return toolFail(db, node.id, "项目不存在");
   const inputs = await collectInputs(db, node);
   const outDir = expandHome(project.workspaceDir);
   const tag = node.id.slice(0, 8);
@@ -670,6 +1062,9 @@ export async function runToolDispatch(
     }
     if (node.type === "prompt-reverse") {
       return await runPromptReverseTool(ctx, db, node, project, inputs, options, outDir, tag);
+    }
+    if (node.type === "llm-prompt") {
+      return await runLlmPromptTool(ctx, db, node, project, inputs, outDir, tag);
     }
     return await toolFail(db, node.id, "不是工具节点");
   } catch (err) {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
+import type { ComfyUiConfigPayload } from "./ComfyUiSetupModal";
 import { ChipPromptInput, referenceLabels } from "./ChipPromptInput";
 import { VideoDurationSelect } from "./VideoDurationSelect";
 import {
@@ -90,8 +91,33 @@ export function GenerationPanel({
   feedback?: NodeRunFeedback;
 }) {
 
+  const queryClient = useQueryClient();
   const isConfig = node.type === "config";
   const mode: GenMode = isConfig ? (node.genMode ?? "image") : node.type === "video" ? "video" : node.type === "audio" ? "audio" : "image";
+  const { data: comfyCfg } = useQuery<ComfyUiConfigPayload>({
+    queryKey: ["comfyui-config"],
+    queryFn: async () => {
+      const res = await fetch("/comfyui/config");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    staleTime: 15_000,
+    retry: false,
+    enabled: mode === "image" || mode === "video",
+  });
+  const activeEngine: "muse" | "comfyui" =
+    comfyCfg?.config?.enabled && comfyCfg.config.nodeEngines?.[node.id] === "comfyui"
+      ? "comfyui"
+      : "muse";
+  const toggleNodeEngine = async () => {
+    const next = activeEngine === "comfyui" ? "muse" : "comfyui";
+    await fetch("/comfyui/node-engine", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ nodeId: node.id, engine: next }),
+    }).catch(() => {});
+    await queryClient.invalidateQueries({ queryKey: ["comfyui-config"] });
+  };
   const maskCandidateRef =
     mode === "image"
       ? references.find((r) => r.node.type === "image-mask") ?? null
@@ -584,6 +610,21 @@ export function GenerationPanel({
           >
             <IconConfig size={14} className="shrink-0 text-[var(--dim)]" />
             <span className="max-w-[7rem] truncate">{paramsSummary}</span>
+          </button>
+        ) : null}
+        {mode === "image" || mode === "video" ? (
+          <button
+            type="button"
+            onClick={() => void toggleNodeEngine()}
+            className={`flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              activeEngine === "comfyui"
+                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+            }`}
+            title="点击切换生图/生视频引擎（Muse YoYo桥 / 本地 ComfyUI）"
+            aria-label={`当前引擎：${activeEngine === "comfyui" ? "ComfyUI" : "Muse 桥"}`}
+          >
+            <span>{activeEngine === "comfyui" ? "ComfyUI" : "Muse 桥"}</span>
           </button>
         ) : null}
         <span className="flex-1" />

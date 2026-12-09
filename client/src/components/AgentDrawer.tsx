@@ -39,7 +39,7 @@ export type AgentOperation = {
   type?: CanvasNode["type"];
   title?: string;
   prompt?: string;
-  content?: string;
+  content?: string | Record<string, unknown>;
   genRatio?: string;
   genDuration?: number;
   genMode?: "image" | "video" | "audio" | "text";
@@ -118,6 +118,12 @@ function serializeCanvasContext(
   edges: CanvasEdge[],
   selectedIds: Set<string>,
   assets: Asset[],
+  workflows: Array<{
+    id: string;
+    name: string;
+    ports?: Array<{ key?: string; name?: string; kind?: string; advanced?: boolean }>;
+    outputs?: Array<{ nodeId?: string; name?: string }>;
+  }> = [],
 ): string {
   const nodeLines = nodes.slice(0, 80).map((n) => {
     const sel = selectedIds.has(n.id) ? " [已选中]" : "";
@@ -137,6 +143,14 @@ function serializeCanvasContext(
     const tags = a.tags?.length ? ` tags=[${a.tags.join(",")}]` : "";
     return `- assetId=${a.id} kind=${a.kind} title="${a.title || "未命名资产"}"${tags}`;
   });
+  const wfLines = workflows.slice(0, 30).map((w) => {
+    const ports = (w.ports ?? [])
+      .filter((p) => !p.advanced)
+      .map((p) => `${p.key || p.name}:${p.kind}`)
+      .join(",");
+    const outs = (w.outputs ?? []).map((o) => o.name || o.nodeId).join(",");
+    return `- workflowId=${w.id} name="${w.name}" ports=[${ports}] outputs=[${outs}]`;
+  });
   return [
     `节点总数：${nodes.length}${nodes.length > 80 ? "（仅列前 80 个）" : ""}`,
     ...nodeLines,
@@ -144,6 +158,9 @@ function serializeCanvasContext(
     ...edgeLines,
     `项目资产库（可通过 insert_asset 插入画布）：${assets.length}${assets.length > 60 ? "（仅列前 60 项）" : ""}`,
     ...assetLines,
+    ...(wfLines.length > 0
+      ? [`可用 ComfyUI 工作流（用于 workflow 节点）：${workflows.length}`, ...wfLines]
+      : []),
   ].join("\n");
 }
 
@@ -260,9 +277,16 @@ export function AgentDrawer({
   const [skills, setSkills] = useState<StoredAgentSkill[]>([]);
   const turnMetaRef = useRef<{ startedAt: number; profileName: string; provider: string; promptPreview: string } | null>(null);
   const [attachedRefs, setAttachedRefs] = useState<MentionCandidate[]>([]);
+  const [uploadedImages, setUploadedImages] = useState<
+    Array<{ id: string; name: string; mimeType: string; data: string }>
+  >([]);
+  const [uploadedTexts, setUploadedTexts] = useState<
+    Array<{ id: string; name: string; content: string }>
+  >([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [busyHint, setBusyHint] = useState("");
+  const [streamingReply, setStreamingReply] = useState("");
   const [autoTriggerGenerate, setAutoTriggerGenerate] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmRegenMsgId, setConfirmRegenMsgId] = useState<string | null>(null);
@@ -272,6 +296,8 @@ export function AgentDrawer({
   const [skillIdx, setSkillIdx] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
+  const imageUploadRef = useRef<HTMLInputElement>(null);
+  const docUploadRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const activeTurnIdRef = useRef<string | null>(null);
   const sessionIdRef = useRef<string>(sessionId);
@@ -283,7 +309,14 @@ export function AgentDrawer({
     queryFn: () => api.listAssets({ projectId: projectId! }),
     enabled: Boolean(projectId) && open,
   });
+  const workflowsQ = useQuery({
+    queryKey: ["yoyo-workflows"],
+    queryFn: () => api.listWorkflows({}),
+    enabled: open,
+    staleTime: 30_000,
+  });
   const assets = useMemo(() => assetsQ.data?.assets ?? [], [assetsQ.data]);
+  const workflows = useMemo(() => workflowsQ.data?.workflows ?? [], [workflowsQ.data]);
   const mentionCandidates = useMemo<MentionCandidate[]>(() => {
     const nodeSeqById = new Map<string, number>();
     for (const n of nodes) {
@@ -559,6 +592,7 @@ export function AgentDrawer({
       });
       setBusy(false);
       setBusyHint("");
+      setStreamingReply("");
     },
     [autoTriggerGenerate, onApplyOperations, persistSession],
   );
@@ -583,6 +617,7 @@ export function AgentDrawer({
     }
     setBusy(false);
     setBusyHint("");
+    setStreamingReply("");
     const meta = turnMetaRef.current;
     if (meta) {
       appendLog({
@@ -673,14 +708,51 @@ export function AgentDrawer({
     [finishTurn],
   );
 
+  const handlePickLocalImages = async (files: FileList | File[]) => {
+    for (const file of Array.from(files)) {
+      if (!file.type.startsWith("image/")) continue;
+      const b64 = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = typeof reader.result === "string" ? reader.result : "";
+          resolve(res.includes(",") ? (res.split(",")[1] ?? "") : res);
+        };
+        reader.readAsDataURL(file);
+      });
+      if (!b64) continue;
+      setUploadedImages((prev) => [
+        ...prev.slice(-3),
+        { id: `${Date.now()}-${Math.random()}`, name: file.name || "图片", mimeType: file.type || "image/png", data: b64 },
+      ]);
+    }
+  };
+
+  const handlePickDocFiles = async (files: FileList | File[]) => {
+    for (const file of Array.from(files)) {
+      const content = await file.text();
+      if (!content.trim()) continue;
+      setUploadedTexts((prev) => [
+        ...prev.slice(-5),
+        { id: `${Date.now()}-${Math.random()}`, name: file.name || "文档", content },
+      ]);
+      if (file.name.toLowerCase().endsWith(".json") && !input.trim()) {
+        setInput(`请分析工作流「${file.name}」的节点结构、输入输出端口及使用方法。`);
+      }
+    }
+  };
+
   const sendMessage = async (textOverride?: string) => {
-    const text = (textOverride ?? input).trim();
+    const rawText = (textOverride ?? input).trim();
+    const hasUploads = uploadedImages.length > 0 || uploadedTexts.length > 0;
+    const text = rawText || (hasUploads ? "请分析我上传的内容" : "");
     if (!text || busy) return;
     if (!projectId) {
       showToast("请先打开或创建一个画布项目");
       return;
     }
 
+    const curUploadedImages = textOverride ? [] : uploadedImages;
+    const curUploadedTexts = textOverride ? [] : uploadedTexts;
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: "user",
@@ -695,7 +767,10 @@ export function AgentDrawer({
     if (!textOverride) {
       setInput("");
       setAttachedRefs([]);
+      setUploadedImages([]);
+      setUploadedTexts([]);
     }
+    setStreamingReply("");
     setBusy(true);
 
     const activeProfile = profiles.find((p) => p.id === activeProfileId);
@@ -739,20 +814,21 @@ export function AgentDrawer({
     const imageRefs: { label: string; mediaUrl: string }[] = [];
     const seenUrls = new Set<string>();
     for (const ref of currentAttached) {
-      if (ref.kind === "image" && ref.mediaUrl && !seenUrls.has(ref.mediaUrl)) {
+      if ((ref.kind === "image" || ref.kind === "video") && ref.mediaUrl && !seenUrls.has(ref.mediaUrl)) {
         seenUrls.add(ref.mediaUrl);
         imageRefs.push({ label: ref.title, mediaUrl: ref.mediaUrl });
       }
     }
     for (const n of nodes) {
+      const thumbUrl = n.type === "video" ? n.posterUrl : n.mediaUrl || n.posterUrl;
       if (
         selectedIds.has(n.id) &&
-        n.type === "image" &&
-        n.mediaUrl &&
-        !seenUrls.has(n.mediaUrl)
+        (n.type === "image" || n.type === "image-mask" || n.type === "video") &&
+        thumbUrl &&
+        !seenUrls.has(thumbUrl)
       ) {
-        seenUrls.add(n.mediaUrl);
-        imageRefs.push({ label: n.title || "选中图片", mediaUrl: n.mediaUrl });
+        seenUrls.add(thumbUrl);
+        imageRefs.push({ label: n.title || "选中节点", mediaUrl: thumbUrl });
       }
     }
 
@@ -764,8 +840,10 @@ export function AgentDrawer({
         body: JSON.stringify({
           profileId: activeProfileId,
           messages: apiMessages,
-          canvasContext: serializeCanvasContext(nodes, edges, selectedIds, assets),
+          canvasContext: serializeCanvasContext(nodes, edges, selectedIds, assets, workflows),
           imageRefs: imageRefs.slice(0, 4),
+          uploadedImages: curUploadedImages.map(({ name, mimeType, data }) => ({ name, mimeType, data })),
+          uploadedTexts: curUploadedTexts.map(({ name, content }) => ({ name, content })),
           stream: activeProfile?.provider !== "muse",
         }),
       });
@@ -784,6 +862,7 @@ export function AgentDrawer({
         let doneOps: AgentOperation[] = [];
         let gotDone = false;
 
+        let rawStreamBuf = "";
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -807,6 +886,13 @@ export function AgentDrawer({
                 setBusyHint(`${activeProfile?.name ?? "模型"} 思考中（已输出 ${chars} 字）…`);
               } else if (currentEvent === "delta") {
                 const totalChars = Number(payload.totalChars ?? 0);
+                rawStreamBuf += String(payload.text ?? "");
+                const replyMatch = rawStreamBuf.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)/);
+                if (replyMatch?.[1]) {
+                  setStreamingReply(
+                    replyMatch[1].replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\"),
+                  );
+                }
                 setBusyHint(`${activeProfile?.name ?? "模型"} 正在生成回复（${totalChars} 字）…`);
               } else if (currentEvent === "error") {
                 throw new Error(String(payload.error ?? "流式生成失败"));
@@ -1218,12 +1304,12 @@ export function AgentDrawer({
                   : m.content}
               </div>
               {m.operations &&
-              m.operations.some((op) => (op.prompt && op.prompt.trim()) || (op.content && op.content.trim())) ? (
+              m.operations.some((op) => (op.prompt && op.prompt.trim()) || (typeof op.content === "string" && op.content.trim())) ? (
                 <div className="mt-1.5 w-[90%] space-y-1.5">
                   {m.operations
-                    .filter((op) => (op.prompt && op.prompt.trim()) || (op.content && op.content.trim()))
+                    .filter((op) => (op.prompt && op.prompt.trim()) || (typeof op.content === "string" && op.content.trim()))
                     .map((op, idx) => {
-                      const textToShow = (op.prompt || op.content || "").trim();
+                      const textToShow = (op.prompt || (typeof op.content === "string" ? op.content : "") || "").trim();
                       const copyKey = `${m.id}-${idx}`;
                       return (
                         <div
@@ -1358,9 +1444,16 @@ export function AgentDrawer({
           ))}
 
           {busy ? (
-            <div className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--dim)]">
-              <AgentOrbIcon size={18} thinking />
-              <span>{busyHint || "思考中…"}</span>
+            <div className="space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--dim)]">
+              <div className="flex items-center gap-2">
+                <AgentOrbIcon size={18} thinking />
+                <span>{busyHint || "思考中…"}</span>
+              </div>
+              {streamingReply ? (
+                <div className="whitespace-pre-wrap break-words border-t border-[var(--border)]/60 pt-1.5 text-[var(--text)]">
+                  {streamingReply}
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -1510,7 +1603,7 @@ export function AgentDrawer({
           ) : null}
 
           <div className="flex flex-col rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] transition-colors focus-within:border-[var(--accent)]">
-            {attachedRefs.length > 0 ? (
+            {attachedRefs.length > 0 || uploadedImages.length > 0 || uploadedTexts.length > 0 ? (
               <div className="flex flex-wrap gap-1.5 border-b border-[var(--border)]/60 px-3 pt-2.5 pb-2">
                 {attachedRefs.map((item) => (
                   <span
@@ -1549,6 +1642,46 @@ export function AgentDrawer({
                       }}
                       className="shrink-0 text-[var(--dim)] hover:text-[var(--danger)]"
                       aria-label="移除引用"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {uploadedImages.map((img) => (
+                  <span
+                    key={img.id}
+                    className="inline-flex max-w-[180px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] py-0.5 pl-1 pr-1.5 text-[11px]"
+                  >
+                    <img
+                      src={`data:${img.mimeType};base64,${img.data}`}
+                      alt=""
+                      className="h-4 w-4 shrink-0 rounded object-cover"
+                    />
+                    <span className="truncate text-[var(--text)]">{img.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setUploadedImages((prev) => prev.filter((x) => x.id !== img.id))}
+                      className="shrink-0 text-[var(--dim)] hover:text-[var(--danger)]"
+                      aria-label="移除图片"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {uploadedTexts.map((doc) => (
+                  <span
+                    key={doc.id}
+                    className="inline-flex max-w-[180px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] py-0.5 pl-1.5 pr-1.5 text-[11px]"
+                  >
+                    <span className="rounded bg-[var(--surface-2)] px-1 text-[9px] text-[var(--dim)]">
+                      {doc.name.toLowerCase().endsWith(".json") ? "WF" : "DOC"}
+                    </span>
+                    <span className="truncate text-[var(--text)]">{doc.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setUploadedTexts((prev) => prev.filter((x) => x.id !== doc.id))}
+                      className="shrink-0 text-[var(--dim)] hover:text-[var(--danger)]"
+                      aria-label="移除文档"
                     >
                       ×
                     </button>
@@ -1747,6 +1880,44 @@ export function AgentDrawer({
                 >
                   $ 技能
                 </button>
+                <input
+                  ref={imageUploadRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files) void handlePickLocalImages(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => imageUploadRef.current?.click()}
+                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--dim)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text)]"
+                  title="上传本地图片给 Agent 分析（最多 4 张）"
+                >
+                  传图
+                </button>
+                <input
+                  ref={docUploadRef}
+                  type="file"
+                  accept=".json,.txt,.md,.csv"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files) void handlePickDocFiles(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => docUploadRef.current?.click()}
+                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--dim)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text)]"
+                  title="上传 ComfyUI 工作流 .json 或文本文档"
+                >
+                  传文档
+                </button>
                 <label
                   className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--dim)] transition-colors hover:text-[var(--text)]"
                   title="不勾选则建好节点后由你点击确认"
@@ -1781,7 +1952,7 @@ export function AgentDrawer({
               ) : (
                 <button
                   type="button"
-                  disabled={!input.trim()}
+                  disabled={!input.trim() && uploadedImages.length === 0 && uploadedTexts.length === 0}
                   onClick={() => void sendMessage()}
                   className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-all hover:opacity-90 active:scale-95 disabled:cursor-default disabled:bg-[var(--surface-3)] disabled:text-[var(--dim)] disabled:opacity-60"
                   aria-label="发送给 Agent"

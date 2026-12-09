@@ -31,6 +31,8 @@ function blockColor(node: CanvasNode): string {
       return "#e66a8a";
     case "config":
       return "#e07b4f";
+    case "workflow":
+      return "#7c5cff";
     case "sticky-note":
       return node.color || "var(--accent)";
     case "group":
@@ -41,6 +43,7 @@ function blockColor(node: CanvasNode): string {
     case "video-compose":
     case "prompt-reverse":
     case "image-mask":
+    case "llm-prompt":
       return "#4fc4c9";
     default:
       return "var(--dim)";

@@ -13,6 +13,8 @@ import { expandHome } from "./project-dirs";
 import { normalizeImageRatio, DIRECT_IMAGE_RATIOS, orientationForRatio, clampVideoSeconds, sizeBrief } from "./ratios";
 import { mirrorNodeMedia } from "./queue-sweep";
 import { isBridgeQueuedError, queueNodeForBridge } from "./bridge-jobs";
+import { getNodeGenEngine } from "../../../local/comfyui";
+import { dispatchComfyGenerationForMediaNode } from "./comfyui-workflows";
 
 // Dispatch: the single paths every entry point (generate buttons, queue
 // consumer, config runs) funnels through. The node must already be
@@ -188,6 +190,16 @@ export async function dispatchImageGeneration(
     return { status: "failed", error: EMPTY_PROMPT_MESSAGE };
   }
   await ensureRefFilesSynced(ctx, db, node.projectId, context.imageRefs);
+  if (getNodeGenEngine(node.id) === "comfyui") {
+    return dispatchComfyGenerationForMediaNode({
+      ctx,
+      db,
+      node,
+      kind: "image",
+      prompt: context.prompt,
+      refs: context.imageRefs,
+    });
+  }
   const ratio = normalizeImageRatio(node.genRatio);
   const hasReferenceMedia = context.refs.some(
     (r) => r.type === "image" || r.type === "video",
@@ -321,6 +333,16 @@ export async function dispatchVideoGeneration(
   const project = await getProjectRow(db, node.projectId);
   const allImageRefs = [...(override?.extraImageRefs ?? []), ...context.imageRefs];
   await ensureRefFilesSynced(ctx, db, node.projectId, allImageRefs);
+  if (getNodeGenEngine(node.id) === "comfyui") {
+    return dispatchComfyGenerationForMediaNode({
+      ctx,
+      db,
+      node,
+      kind: "video",
+      prompt: promptText,
+      refs: allImageRefs,
+    });
+  }
   const usableRefs = allImageRefs.filter((r) => r.filePath);
   const missingCount = allImageRefs.length - usableRefs.length;
   const refLines = usableRefs
@@ -509,6 +531,9 @@ export async function dispatchGeneration(
   node: NodeRow,
   kind: "image" | "video" | "audio" | "text",
 ): Promise<GenDispatch> {
+  if (node.type === "workflow") {
+    return { status: "failed", error: "请直接运行工作流节点" };
+  }
   if (kind === "video") return dispatchVideoGeneration(ctx, db, node);
   if (kind === "audio") return dispatchAudioGeneration(ctx, db, node);
   if (kind === "text") return dispatchConfigText(ctx, db, node);
