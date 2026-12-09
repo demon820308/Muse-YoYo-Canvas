@@ -21,6 +21,7 @@ import {
   getComfyObjectInfo,
   getComfyProgress,
   getComfyQueue,
+  getWorkflowsDirs,
   interruptComfyPrompt,
   queueComfyPrompt,
   readComfyUiConfig,
@@ -157,12 +158,15 @@ export async function listWorkflowsSummary(): Promise<WorkflowSummary[]> {
   const out: WorkflowSummary[] = [];
   const objInfo = (await getComfyObjectInfo()) ?? {};
 
-  const localDir = readComfyUiConfig().workflowsDir;
-  if (localDir && existsSync(localDir)) {
+  const localDirs = getWorkflowsDirs();
+  for (let dirIdx = 0; dirIdx < localDirs.length; dirIdx++) {
+    const localDir = localDirs[dirIdx]!;
+    if (!existsSync(localDir)) continue;
     const relPaths = walkJsonFiles(localDir, localDir).sort();
     for (const rel of relPaths) {
       const full = join(localDir, rel);
-      const rec = await analyzeLocalFile(full, rel, objInfo);
+      const idKey = dirIdx === 0 ? rel : `@${dirIdx}/${rel}`;
+      const rec = await analyzeLocalFile(full, idKey, objInfo);
       if (rec) out.push(summaryOf(rec));
     }
   }
@@ -186,14 +190,25 @@ export async function listWorkflowsSummary(): Promise<WorkflowSummary[]> {
 
 export async function getWorkflowById(wfId: string): Promise<WorkflowRecord | null> {
   if (wfId.startsWith("local:")) {
-    const rel = wfId.slice("local:".length);
-    const localDir = readComfyUiConfig().workflowsDir;
-    if (!localDir) return null;
-    const full = resolve(localDir, rel);
-    const relCheck = relative(resolve(localDir), full);
-    if (relCheck.startsWith("..") || !existsSync(full)) return null;
+    const rawRel = wfId.slice("local:".length);
+    const localDirs = getWorkflowsDirs();
+    if (localDirs.length === 0) return null;
+    const prefixed = /^@(\d+)\/(.+)$/.exec(rawRel);
+    const candidates: Array<{ dir: string; rel: string }> = prefixed
+      ? (() => {
+          const d = localDirs[Number(prefixed[1])];
+          return d ? [{ dir: d, rel: prefixed[2]! }] : [];
+        })()
+      : localDirs.map((dir) => ({ dir, rel: rawRel }));
     const objInfo = (await getComfyObjectInfo()) ?? {};
-    return analyzeLocalFile(full, rel, objInfo);
+    for (const { dir, rel } of candidates) {
+      const full = resolve(dir, rel);
+      const relCheck = relative(resolve(dir), full);
+      if (!relCheck.startsWith("..") && existsSync(full)) {
+        return analyzeLocalFile(full, rawRel, objInfo);
+      }
+    }
+    return null;
   }
   const safeId = wfId.replace(/[^a-zA-Z0-9_-]/g, "");
   if (!safeId) return null;

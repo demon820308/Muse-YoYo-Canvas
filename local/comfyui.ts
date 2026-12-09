@@ -15,6 +15,7 @@ export type ComfyUiConfig = {
   defaultImageWorkflowId: string | null;
   defaultVideoWorkflowId: string | null;
   nodeEngines: Record<string, NodeGenEngine>;
+  recentUrls: string[];
 };
 
 const DEFAULT_COMFY_URL = "http://127.0.0.1:8188";
@@ -119,8 +120,85 @@ function detectDefaultWorkflowsDir(): string {
 }
 
 export function normalizeComfyBaseUrl(raw?: string | null): string {
-  const candidate = (raw ?? "").trim() || process.env.YOYO_COMFYUI_URL?.trim() || DEFAULT_COMFY_URL;
+  let candidate = (raw ?? "").trim() || process.env.YOYO_COMFYUI_URL?.trim() || DEFAULT_COMFY_URL;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+    candidate = `http://${candidate}`;
+  }
   return candidate.replace(/\/+$/, "");
+}
+
+function isLocalOrLanHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return false;
+  if (h === "localhost" || h === "::1" || h.endsWith(".local")) return true;
+  if (!h.includes(".") && !h.includes(":")) return true;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    const c = Number(ipv4[3]);
+    const d = Number(ipv4[4]);
+    if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+    if (a === 127 || a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (h.includes(":")) {
+    return /^(fc|fd)[0-9a-f]{0,2}:/i.test(h) || /^fe[89ab][0-9a-f]:/i.test(h);
+  }
+  return false;
+}
+
+export function normalizeWorkflowsDirsInput(raw?: string | null): string {
+  if (!raw) return "";
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[\r\n;]+/)) {
+    const trimmed = part.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out.join("\n");
+}
+
+export function getWorkflowsDirs(cfg: ComfyUiConfig = readComfyUiConfig()): string[] {
+  const normalized = normalizeWorkflowsDirsInput(cfg.workflowsDir);
+  return normalized ? normalized.split("\n") : [];
+}
+
+export function validateComfyBaseUrl(
+  raw: string,
+): { ok: true; url: string } | { ok: false; error: string } {
+  const normalized = normalizeComfyBaseUrl(raw);
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return { ok: false, error: "baseUrl 格式无效" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "baseUrl 仅支持 http/https" };
+  }
+  if (!isLocalOrLanHost(parsed.hostname)) {
+    return { ok: false, error: "出于安全限制，ComfyUI 地址仅支持本机或局域网内网地址" };
+  }
+  return { ok: true, url: normalized };
+}
+
+function mergeRecentUrls(existing: string[], candidate?: string): string[] {
+  const out: string[] = [];
+  const push = (u: string) => {
+    const norm = normalizeComfyBaseUrl(u);
+    if (norm && !out.includes(norm)) out.push(norm);
+  };
+  if (candidate) push(candidate);
+  for (const u of existing) push(u);
+  return out.slice(0, 5);
 }
 
 export function readComfyUiConfig(): ComfyUiConfig {
@@ -132,6 +210,7 @@ export function readComfyUiConfig(): ComfyUiConfig {
     defaultImageWorkflowId: null,
     defaultVideoWorkflowId: null,
     nodeEngines: {},
+    recentUrls: [],
   };
   try {
     const raw = JSON.parse(readFileSync(comfyConfigPath(), "utf8")) as Partial<ComfyUiConfig>;
@@ -142,12 +221,15 @@ export function readComfyUiConfig(): ComfyUiConfig {
         if (v === "muse" || v === "comfyui") nodeEngines[k] = v;
       }
     }
+    const recentUrls = Array.isArray(raw.recentUrls)
+      ? mergeRecentUrls(raw.recentUrls.filter((u): u is string => typeof u === "string" && !!u.trim()))
+      : [];
     return {
       enabled: typeof raw.enabled === "boolean" ? raw.enabled : true,
       baseUrl: normalizeComfyBaseUrl(raw.baseUrl),
       workflowsDir:
         typeof raw.workflowsDir === "string"
-          ? raw.workflowsDir.trim()
+          ? normalizeWorkflowsDirsInput(raw.workflowsDir)
           : fallback.workflowsDir,
       defaultImageWorkflowId:
         typeof raw.defaultImageWorkflowId === "string" && raw.defaultImageWorkflowId.trim()
@@ -158,6 +240,7 @@ export function readComfyUiConfig(): ComfyUiConfig {
           ? raw.defaultVideoWorkflowId.trim()
           : null,
       nodeEngines,
+      recentUrls,
     };
   } catch {
     return fallback;
@@ -168,11 +251,17 @@ export function writeComfyUiConfig(patch: Partial<ComfyUiConfig>): ComfyUiConfig
   const current = readComfyUiConfig();
   const nextBaseUrl =
     patch.baseUrl !== undefined ? normalizeComfyBaseUrl(patch.baseUrl) : current.baseUrl;
+  const recentUrls =
+    patch.baseUrl !== undefined
+      ? mergeRecentUrls(patch.recentUrls ?? current.recentUrls, nextBaseUrl)
+      : mergeRecentUrls(patch.recentUrls ?? current.recentUrls);
   const next: ComfyUiConfig = {
     enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled,
     baseUrl: nextBaseUrl,
     workflowsDir:
-      patch.workflowsDir !== undefined ? patch.workflowsDir.trim() : current.workflowsDir,
+      patch.workflowsDir !== undefined
+        ? normalizeWorkflowsDirsInput(patch.workflowsDir)
+        : current.workflowsDir,
     defaultImageWorkflowId:
       patch.defaultImageWorkflowId !== undefined
         ? patch.defaultImageWorkflowId || null
@@ -182,8 +271,19 @@ export function writeComfyUiConfig(patch: Partial<ComfyUiConfig>): ComfyUiConfig
         ? patch.defaultVideoWorkflowId || null
         : current.defaultVideoWorkflowId,
     nodeEngines: patch.nodeEngines ?? current.nodeEngines,
+    recentUrls,
   };
-  if (next.baseUrl !== objectInfoCache.baseUrl) {
+  if (next.baseUrl !== current.baseUrl) {
+    objectInfoCache = { baseUrl: "", data: null, ts: 0 };
+    try {
+      comfyWs?.close();
+    } catch {
+      // ignore
+    }
+    comfyWs = null;
+    comfyWsUrl = "";
+    promptProgressMap.clear();
+  } else if (next.baseUrl !== objectInfoCache.baseUrl) {
     objectInfoCache = { baseUrl: "", data: null, ts: 0 };
   }
   atomicWriteFileSync(comfyConfigPath(), `${JSON.stringify(next, null, 2)}\n`);
@@ -324,7 +424,7 @@ export async function queueComfyPrompt(
   prompt: Record<string, any>,
   clientId?: string,
 ): Promise<{ prompt_id: string; number?: number; node_errors?: Record<string, any> }> {
-  ensureComfyWs(readComfyUiConfig().baseUrl);
+  ensureComfyWs(getComfyBaseUrl());
   const payload: Record<string, any> = { prompt, client_id: clientId || COMFY_WS_CLIENT_ID };
   const res = await comfyFetch(
     "/prompt",
@@ -505,14 +605,11 @@ export async function handleComfyUi(req: Request, url: URL): Promise<Response> {
       return Response.json({ error: "invalid_json" }, { status: 400 });
     }
     if (typeof body.baseUrl === "string" && body.baseUrl.trim()) {
-      try {
-        const parsed = new URL(body.baseUrl.trim());
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-          return Response.json({ error: "baseUrl 仅支持 http/https" }, { status: 400 });
-        }
-      } catch {
-        return Response.json({ error: "baseUrl 格式无效" }, { status: 400 });
+      const check = validateComfyBaseUrl(body.baseUrl);
+      if (!check.ok) {
+        return Response.json({ error: check.error }, { status: 400 });
       }
+      body.baseUrl = check.url;
     }
     const config = writeComfyUiConfig(body);
     const status = await testComfyConnection(config.baseUrl);
@@ -521,7 +618,18 @@ export async function handleComfyUi(req: Request, url: URL): Promise<Response> {
 
   if (req.method === "POST" && path === "/comfyui/test") {
     const body = (await req.json().catch(() => ({}))) as { baseUrl?: string };
-    const status = await testComfyConnection(body?.baseUrl);
+    let targetUrl: string | undefined;
+    if (typeof body?.baseUrl === "string" && body.baseUrl.trim()) {
+      const check = validateComfyBaseUrl(body.baseUrl);
+      if (!check.ok) {
+        return Response.json(
+          { status: { ok: false, baseUrl: body.baseUrl.trim(), error: check.error } },
+          { status: 400 },
+        );
+      }
+      targetUrl = check.url;
+    }
+    const status = await testComfyConnection(targetUrl);
     return Response.json({ status });
   }
 

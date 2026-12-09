@@ -3,7 +3,7 @@
 
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { getComfyObjectInfo, readComfyUiConfig } from "../../../local/comfyui";
+import { getComfyObjectInfo, getWorkflowsDirs } from "../../../local/comfyui";
 
 export const PORT_KIND_BY_CLASS: Record<string, "image" | "text" | "number" | "media"> = {
   YoYoLiteInputImage: "image",
@@ -1100,11 +1100,10 @@ function checkInputFileExists(filename: unknown): boolean {
   if (typeof filename !== "string" || !filename.trim()) return false;
   let clean = filename.trim();
   if (clean.endsWith(" [input]")) clean = clean.slice(0, -8).trim();
-  const wfDir = readComfyUiConfig().workflowsDir;
-  if (!wfDir) return true; // Cannot verify remotely/without dir; don't show false missingFile
+  const wfDirs = getWorkflowsDirs();
+  if (wfDirs.length === 0) return true; // Cannot verify remotely/without dir; don't show false missingFile
   // Derive <ComfyUI>/input from <ComfyUI>/user/default/workflows if possible
-  const comfyInput = resolve(wfDir, "..", "..", "..", "input", clean);
-  return existsSync(comfyInput);
+  return wfDirs.some((wfDir) => existsSync(resolve(wfDir, "..", "..", "..", "input", clean)));
 }
 
 function classifyTextRole(

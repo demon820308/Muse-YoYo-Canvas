@@ -11,6 +11,7 @@ export type ComfyUiConfigPayload = {
     defaultImageWorkflowId: string | null;
     defaultVideoWorkflowId: string | null;
     nodeEngines: Record<string, "muse" | "comfyui">;
+    recentUrls?: string[];
   };
   status: {
     ok: boolean;
@@ -35,6 +36,7 @@ export function ComfyUiSetupModal({
   const [workflowsDir, setWorkflowsDir] = useState("");
   const [defaultImageWorkflowId, setDefaultImageWorkflowId] = useState<string>("");
   const [defaultVideoWorkflowId, setDefaultVideoWorkflowId] = useState<string>("");
+  const [recentUrls, setRecentUrls] = useState<string[]>([]);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<ComfyUiConfigPayload["status"] | null>(null);
@@ -65,6 +67,7 @@ export function ComfyUiSetupModal({
     setWorkflowsDir(cfgData.config.workflowsDir);
     setDefaultImageWorkflowId(cfgData.config.defaultImageWorkflowId ?? "");
     setDefaultVideoWorkflowId(cfgData.config.defaultVideoWorkflowId ?? "");
+    setRecentUrls(cfgData.config.recentUrls ?? []);
     setTestResult(cfgData.status);
   }, [cfgData]);
 
@@ -140,9 +143,9 @@ export function ComfyUiSetupModal({
       >
         <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
           <div>
-            <h2 className="text-base font-semibold">ComfyUI 本地引擎设置</h2>
+            <h2 className="text-base font-semibold">ComfyUI 引擎设置</h2>
             <p className="text-xs text-[var(--dim)]">
-              与 YoYo桥并行工作：既可拖入「ComfyUI工作流」节点，也可在生图/生视频节点直接切换引擎
+              支持本机或局域网 ComfyUI，与 YoYo桥并行工作：可拖入「ComfyUI工作流」节点或直接切换生图/生视频引擎
             </p>
           </div>
           <button
@@ -176,7 +179,7 @@ export function ComfyUiSetupModal({
 
           <label className="block space-y-1">
             <span className="text-xs font-medium text-[var(--dim)]">
-              ComfyUI 服务地址（默认本机 8188；切勿填未授权公网地址）
+              ComfyUI 服务地址（支持本机或局域网 IP，如 192.168.1.50:8188）
             </span>
             <div className="flex gap-2">
               <input
@@ -195,6 +198,38 @@ export function ComfyUiSetupModal({
                 {testing ? "检测中…" : "测试连接"}
               </button>
             </div>
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setBaseUrl("http://127.0.0.1:8188")}
+                className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                  baseUrl.trim() === "http://127.0.0.1:8188"
+                    ? "border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--text)]"
+                    : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+                }`}
+              >
+                本机 (127.0.0.1:8188)
+              </button>
+              {recentUrls
+                .filter((u) => u !== "http://127.0.0.1:8188")
+                .map((u) => (
+                  <button
+                    key={u}
+                    type="button"
+                    onClick={() => setBaseUrl(u)}
+                    className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                      baseUrl.trim() === u
+                        ? "border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--text)]"
+                        : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    {u.replace(/^https?:\/\//i, "")}
+                  </button>
+                ))}
+            </div>
+            <p className="text-[11px] text-[var(--dim)]">
+              连接局域网机器时，请在对方 ComfyUI 启动参数加上 --listen 0.0.0.0 并放行端口
+            </p>
           </label>
 
           {testResult ? (
@@ -217,14 +252,14 @@ export function ComfyUiSetupModal({
 
           <label className="block space-y-1">
             <span className="text-xs font-medium text-[var(--dim)]">
-              本地工作流扫描目录（自动读取 ComfyUI 保存的 .json 工作流）
+              本地工作流扫描目录（每行一个，支持多个；连局域网 ComfyUI 时可留空或填共享路径）
             </span>
-            <input
-              type="text"
+            <textarea
+              rows={3}
               value={workflowsDir}
               onChange={(e) => setWorkflowsDir(e.target.value)}
-              placeholder="例如 K:\ComfyUi\ComfyUI\ComfyUI\user\default\workflows"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
+              placeholder={"每行填写一个目录，例如：\nK:\\ComfyUi\\ComfyUI\\ComfyUI\\user\\default\\workflows\n\\\\192.168.1.50\\ComfyUI\\user\\default\\workflows"}
+              className="w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-xs outline-none focus:border-[var(--accent)]"
             />
           </label>
 

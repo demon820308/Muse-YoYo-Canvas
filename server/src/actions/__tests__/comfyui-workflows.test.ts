@@ -4,8 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   getNodeGenEngine,
+  getWorkflowsDirs,
+  handleComfyUi,
   readComfyUiConfig,
   setNodeGenEngine,
+  validateComfyBaseUrl,
   writeComfyUiConfig,
 } from "../../../../local/comfyui";
 import {
@@ -300,10 +303,67 @@ describe("local comfyui config & node engine persistence", () => {
       expect(getNodeGenEngine("node-a")).toBe("comfyui");
       setNodeGenEngine("node-a", "muse");
       expect(getNodeGenEngine("node-a")).toBe("muse");
+
+      writeComfyUiConfig({ baseUrl: "192.168.1.50:8188" });
+      writeComfyUiConfig({ baseUrl: "http://192.168.1.51:8188/" });
+      writeComfyUiConfig({ baseUrl: "http://192.168.1.50:8188" });
+      expect(readComfyUiConfig().recentUrls).toEqual([
+        "http://192.168.1.50:8188",
+        "http://192.168.1.51:8188",
+        "http://127.0.0.1:8189",
+      ]);
+
+      writeComfyUiConfig({
+        workflowsDir: " C:\\wf1 \n\n\\\\192.168.1.50\\wf2 ; C:\\wf1 ",
+      });
+      expect(getWorkflowsDirs()).toEqual(["C:\\wf1", "\\\\192.168.1.50\\wf2"]);
     } finally {
       if (prevRoot === undefined) delete process.env.YOYO_LOCAL_ROOT;
       else process.env.YOYO_LOCAL_ROOT = prevRoot;
       rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  test("validateComfyBaseUrl allows local/LAN addresses and rejects public ones", async () => {
+    expect(validateComfyBaseUrl("192.168.1.50:8188")).toEqual({
+      ok: true,
+      url: "http://192.168.1.50:8188",
+    });
+    expect(validateComfyBaseUrl("http://10.0.0.8:8188/")).toEqual({
+      ok: true,
+      url: "http://10.0.0.8:8188",
+    });
+    expect(validateComfyBaseUrl("http://172.16.5.2:8188")).toEqual({
+      ok: true,
+      url: "http://172.16.5.2:8188",
+    });
+    expect(validateComfyBaseUrl("http://gpu-box.local:8188")).toEqual({
+      ok: true,
+      url: "http://gpu-box.local:8188",
+    });
+    expect(validateComfyBaseUrl("http://[::1]:8188").ok).toBe(true);
+    expect(validateComfyBaseUrl("https://example.com:8188").ok).toBe(false);
+    expect(validateComfyBaseUrl("http://8.8.8.8:8188").ok).toBe(false);
+    expect(validateComfyBaseUrl("ftp://192.168.1.50:8188").ok).toBe(false);
+
+    const badCfgRes = await handleComfyUi(
+      new Request("http://127.0.0.1:3737/comfyui/config", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: "https://example.com:8188" }),
+      }),
+      new URL("http://127.0.0.1:3737/comfyui/config"),
+    );
+    expect(badCfgRes.status).toBe(400);
+
+    const badTestRes = await handleComfyUi(
+      new Request("http://127.0.0.1:3737/comfyui/test", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: "http://8.8.8.8:8188" }),
+      }),
+      new URL("http://127.0.0.1:3737/comfyui/test"),
+    );
+    expect(badTestRes.status).toBe(400);
   });
 });
