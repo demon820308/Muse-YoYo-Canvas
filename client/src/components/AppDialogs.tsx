@@ -108,6 +108,7 @@ export function AppDialogs(props: {
   showToast: (msg: string) => void;
   previewTarget: PreviewTarget | null;
   setPreviewTarget: (t: PreviewTarget | null) => void;
+  onTogglePreviewApprove?: (target: PreviewTarget) => void;
   composerNode: CanvasNode | null;
   composerReferences: ReferenceInfo[];
   composerStyle: CSSProperties | undefined;
@@ -374,7 +375,11 @@ export function AppDialogs(props: {
       ) : null}
 
       {previewTarget ? (
-        <MediaPreviewDialog target={previewTarget} onClose={() => setPreviewTarget(null)} />
+        <MediaPreviewDialog
+          target={previewTarget}
+          onToggleApprove={props.onTogglePreviewApprove}
+          onClose={() => setPreviewTarget(null)}
+        />
       ) : null}
 
       {composerNode && composerNode.type === "config" ? (

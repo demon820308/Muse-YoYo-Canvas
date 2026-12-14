@@ -168,6 +168,7 @@ export const assets = sqliteTable("assets", {
   mimeType: text("mime_type"),
   filePath: text("file_path"),
   posterBlobKey: text("poster_blob_key"),
+  approved: integer("approved", { mode: "boolean" }).notNull().default(false),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

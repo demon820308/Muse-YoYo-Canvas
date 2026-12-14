@@ -22,6 +22,7 @@ type MouseEvent as ReactMouseEvent,
 type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+IconCheck,
 IconDownload,
 IconMaximize,
 IconMinimize,
@@ -54,13 +55,18 @@ export type PreviewTarget = {
   /** Pre-built meta line shown under the title. */
   meta?: string;
   filePath?: string | null;
+  nodeId?: string;
+  assetId?: string;
+  approved?: boolean;
 };
 
 export function MediaPreviewDialog({
   target,
+  onToggleApprove,
   onClose,
 }: {
   target: PreviewTarget;
+  onToggleApprove?: (target: PreviewTarget) => void;
   onClose: () => void;
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -513,6 +519,17 @@ export function MediaPreviewDialog({
               <IconZoomIn size={16} />
             </button>
           </div>
+        ) : null}
+        {onToggleApprove && (target.assetId || (target.nodeId && target.type !== "group")) ? (
+          <button
+            type="button"
+            className={`${controlBtn} ${target.approved ? "text-emerald-500" : ""}`}
+            onClick={() => onToggleApprove(target)}
+            aria-label={target.approved ? `取消过审 ${target.title}` : `标记过审 ${target.title}`}
+            title={target.approved ? "取消过审" : "标记为过审资产"}
+          >
+            <IconCheck size={16} />
+          </button>
         ) : null}
         {hasMedia ? (
           <button

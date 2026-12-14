@@ -24,6 +24,7 @@ import {
 import { isMediaUrl, isToolNodeType } from "../node-utils";
 import {
   NODE_TYPE_ICON,
+  IconCheck,
   IconMaximize,
   IconPlay,
   IconPlus,
@@ -99,6 +100,7 @@ export function NodeCard({
   hasWorkflowOutput,
   downstreamVideo,
   workflowSlotBadge,
+  approved = false,
   showMediaInfo,
   onLiveResize,
   onResizeCommit,
@@ -126,6 +128,7 @@ export function NodeCard({
   hasWorkflowOutput?: boolean;
   downstreamVideo?: CanvasNode | null;
   workflowSlotBadge?: WorkflowSlotBadge;
+  approved?: boolean;
   /** Appearance toggle: show the measured-size badge on media nodes. */
   showMediaInfo: boolean;
   onLiveResize: (id: string, width: number, height: number) => void;
@@ -268,7 +271,9 @@ export function NodeCard({
           ? "var(--accent)"
           : selected || generating || flashing || hovered
             ? "var(--accent)"
-            : "var(--border)",
+            : approved
+              ? "rgba(16, 185, 129, 0.72)"
+              : "var(--border)",
         boxShadow:
           flashing || generating
             ? undefined
@@ -276,7 +281,9 @@ export function NodeCard({
               ? "0 0 0 3px rgba(var(--accent-rgb),0.45)"
               : selected
                 ? "0 0 0 1.5px var(--accent), var(--shadow-node)"
-                : "var(--shadow-node)",
+                : approved
+                  ? "0 0 0 1px rgba(16, 185, 129, 0.35), var(--shadow-node)"
+                  : "var(--shadow-node)",
         cursor: "grab",
         zIndex: isGroup ? 1 : 2,
       }}
@@ -314,6 +321,16 @@ export function NodeCard({
          * stock (seq null) renders no badge and is never backfilled.
          * The title already truncates in the space left over, so the
          * badge never pushes the card's fixed layout. */}
+        {approved ? (
+          <span
+            className="inline-flex h-4 shrink-0 items-center gap-0.5 rounded bg-emerald-500 px-1 text-[10px] font-semibold leading-4 text-white"
+            title="已过审"
+            aria-label="已过审"
+          >
+            <IconCheck size={10} />
+            过审
+          </span>
+        ) : null}
         {node.seq != null ? (
           <span
             className="shrink-0 rounded bg-[var(--accent-soft)] px-1 py-px text-[10px] font-semibold leading-4 text-[var(--accent)]"

@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   loadRememberedOutputs,
+  numericInputMin,
+  numericInputStep,
+  numericInputValue,
   saveRememberedOutputs,
   sortWorkflowsByUsage,
+  type WorkflowPort,
   type WorkflowSummary,
 } from "../components/workflow-utils";
 
@@ -48,5 +52,38 @@ describe("remembered output checkboxes", () => {
     expect(loadRememberedOutputs("local:demo.json", ["135", "162"])).toEqual(["135"]);
     // Falls back to undefined (defaults) if every saved ID vanished
     expect(loadRememberedOutputs("local:demo.json", ["999"])).toBeUndefined();
+  });
+});
+
+describe("workflow duration numeric input helpers", () => {
+  const durationPort: WorkflowPort = {
+    key: "40.value",
+    name: "时长（秒）",
+    kind: "number",
+    role: "duration",
+    nodeId: "40",
+    defaultValue: 6,
+    step: 0.1,
+    unit: "sec",
+  };
+
+  test("duration steps by 1 even when ComfyUI metadata specifies 0.1", () => {
+    expect(numericInputStep(durationPort)).toBe(1);
+    expect(numericInputStep({ ...durationPort, role: "cfg", step: 0.1 })).toBe(0.1);
+  });
+
+  test("duration min is non-negative", () => {
+    expect(numericInputMin(durationPort)).toBe(0);
+    expect(numericInputMin({ ...durationPort, min: -5 })).toBe(0);
+    expect(numericInputMin({ ...durationPort, min: 2 })).toBe(2);
+  });
+
+  test("unset numeric ports display their default value (except seed)", () => {
+    expect(numericInputValue(durationPort, undefined)).toBe("6");
+    expect(numericInputValue(durationPort, "")).toBe("");
+    expect(numericInputValue(durationPort, 7)).toBe("7");
+    expect(
+      numericInputValue({ ...durationPort, role: "seed", defaultValue: 42 }, undefined),
+    ).toBe("");
   });
 });

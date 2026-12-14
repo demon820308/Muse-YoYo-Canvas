@@ -17,7 +17,7 @@ import {
   recordGenerationOutcome,
   runStartedAt,
 } from "../generation-records";
-import { forkSiblingForRegen, landMediaResult, markFailed } from "../graph-helpers";
+import { forkSiblingForRegen, landMediaResult, markFailed, placeResult } from "../graph-helpers";
 
 const MIGRATIONS_DIR = join(import.meta.dir, "..", "..", "..", "..", "drizzle");
 
@@ -404,5 +404,63 @@ describe("forkSiblingForRegen", () => {
     // Moved vertically below to avoid overlapping v-neighbor while keeping x=100.
     expect(updated?.x).toBe(100);
     expect(updated?.y).toBe(100 + updated!.height + 28);
+  });
+
+  test("placeResult 忽略分组框与隐藏节点，工作流输出紧邻工作流节点", async () => {
+    const db = await makeDb();
+    await seedNode(db, {
+      id: "grp-1",
+      type: "group",
+      x: 0,
+      y: 0,
+      width: 1200,
+      height: 800,
+    });
+    await seedNode(db, {
+      id: "hidden-1",
+      type: "image",
+      hidden: true,
+      x: 100 + 340 + 72,
+      y: 100,
+      width: 320,
+      height: 320,
+    });
+    const wf = await seedNode(db, {
+      id: "wf-1",
+      type: "workflow",
+      groupId: "grp-1",
+      x: 100,
+      y: 100,
+      width: 340,
+      height: 360,
+    });
+    const placed = await placeResult(db, wf, "image", "1024x1024");
+    expect(placed.x).toBe(100 + 340 + 72);
+    expect(placed.y).toBe(100);
+  });
+
+  test("forkSiblingForRegen 忽略分组框与隐藏节点，重跑紧邻原节点下方", async () => {
+    const db = await makeDb();
+    await seedNode(db, {
+      id: "grp-2",
+      type: "group",
+      x: 0,
+      y: 0,
+      width: 600,
+      height: 500,
+    });
+    const img = await seedNode(db, {
+      id: "img-1",
+      type: "image",
+      groupId: "grp-2",
+      x: 100,
+      y: 100,
+      width: 320,
+      height: 320,
+      mediaBlobKey: "media/proj-1/img-1",
+    });
+    const forked = await forkSiblingForRegen(db, img);
+    expect(forked.x).toBe(100);
+    expect(forked.y).toBe(100 + 320 + 28);
   });
 });

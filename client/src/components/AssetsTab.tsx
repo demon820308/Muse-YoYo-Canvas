@@ -20,6 +20,7 @@ import {
   IconCheck,
   IconChevronDown,
   IconChevronRight,
+  IconDownload,
   IconEye,
   IconGrid,
   IconInsert,
@@ -33,6 +34,8 @@ import {
   IconX,
 } from "../icons";
 import { NodeThumb } from "./CanvasNodesTab";
+import { DialogShell, FooterButtons } from "./DialogShell";
+import { exportAssetsBatch } from "./download-media";
 
 // 资产 tab: server-side asset library grouped by kind — media first
 // （图片 / 视频 / 音频） then text and the rest. Generated media lands
@@ -45,12 +48,14 @@ const KIND_ORDER: NodeType[] = ["image", "video", "audio", "text", "config", "gr
 export function AssetsTab({
   projectId,
   nodes,
+  onlyApproved = false,
   onInsert,
   onPreviewAsset,
   onHoverAsset,
 }: {
   projectId: string;
   nodes: CanvasNode[];
+  onlyApproved?: boolean;
   onInsert: (payload: InsertAssetPayload) => void;
   onPreviewAsset: (asset: Asset) => void;
   onHoverAsset: (asset: Asset | null) => void;
@@ -77,6 +82,13 @@ export function AssetsTab({
   const [textContent, setTextContent] = useState("");
   const [textTags, setTextTags] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const [manageNotice, setManageNotice] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [unapproveTarget, setUnapproveTarget] = useState<{
+    ids: string[];
+    label: string;
+    fromMulti?: boolean;
+  } | null>(null);
 
   const addAsset = useMutation({
     mutationFn: (args: Parameters<typeof api.addAsset>[0]) => api.addAsset(args),
@@ -96,20 +108,30 @@ export function AssetsTab({
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: ["assets"] }),
   });
+  const setApproved = useMutation({
+    mutationFn: (args: { ids: string[]; approved: boolean }) =>
+      api.setAssetsApproved({ projectId, ...args }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: ["assets"] }),
+  });
   const [editingAssetId, setEditingAssetId] = useState<string | null>(null);
   const [assetEditTitle, setAssetEditTitle] = useState("");
 
   const assets = assetsQ.data?.assets ?? [];
+  const scopedAssets = useMemo(
+    () => (onlyApproved ? assets.filter((a) => a.approved) : assets),
+    [assets, onlyApproved],
+  );
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
-    assets.forEach((a) => a.tags.forEach((t) => counts.set(t, (counts.get(t) ?? 0) + 1)));
+    scopedAssets.forEach((a) => a.tags.forEach((t) => counts.set(t, (counts.get(t) ?? 0) + 1)));
     return [...counts.entries()]
       .sort((a, b) => b[1] - a[1])
       .slice(0, 20)
       .map(([t]) => t);
-  }, [assets]);
+  }, [scopedAssets]);
 
-  const filtered = assets.filter((a) => {
+  const filtered = scopedAssets.filter((a) => {
     const query = keyword.trim().toLowerCase();
     const matchesQuery =
       !query ||
@@ -126,7 +148,9 @@ export function AssetsTab({
     if (!manageOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (manageMulti) {
+        if (unapproveTarget) {
+          if (!setApproved.isPending) setUnapproveTarget(null);
+        } else if (manageMulti) {
           setManageMulti(false);
           setSelectedIds(new Set());
         } else {
@@ -136,7 +160,7 @@ export function AssetsTab({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [manageOpen, manageMulti]);
+  }, [manageOpen, manageMulti, unapproveTarget, setApproved.isPending]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -162,6 +186,57 @@ export function AssetsTab({
     await Promise.all(ids.map((id) => removeAsset.mutateAsync(id)));
     setSelectedIds(new Set());
     setManageMulti(false);
+  };
+
+  const batchSetApproved = async (approved: boolean) => {
+    const ids = [...selectedIds];
+    if (!ids.length) return;
+    if (!approved) {
+      setUnapproveTarget({
+        ids,
+        label: `所选的 ${ids.length} 个资产`,
+        fromMulti: true,
+      });
+      return;
+    }
+    await setApproved.mutateAsync({ ids, approved });
+    setSelectedIds(new Set());
+    setManageMulti(false);
+  };
+
+  const requestToggleApprove = (asset: Asset) => {
+    if (asset.approved) {
+      setUnapproveTarget({ ids: [asset.id], label: asset.title || "该资产" });
+    } else {
+      setApproved.mutate({ ids: [asset.id], approved: true });
+    }
+  };
+
+  const exportAssets = async (targets: Asset[]) => {
+    if (!targets.length || exporting) return;
+    setExporting(true);
+    setManageNotice(null);
+    setNotice(null);
+    try {
+      const items = targets.map((asset) => {
+        const url = asset.mediaUrl ?? (isMediaUrl(asset.content) ? asset.content : null);
+        return {
+          title: asset.title || asset.kind,
+          mediaUrl: url,
+          text: !url && asset.kind === "text" ? asset.content || asset.prompt : null,
+        };
+      });
+      const res = await exportAssetsBatch(items);
+      if (res.cancelled) return;
+      const msg =
+        res.ok > 0
+          ? `已导出 ${res.ok} 个资产${res.directoryName ? `到「${res.directoryName}」` : ""}${res.skipped > 0 ? `，${res.skipped} 个跳过或失败` : ""}`
+          : "没有可导出的资产";
+      if (manageOpen) setManageNotice(msg);
+      else setNotice(msg);
+    } finally {
+      setExporting(false);
+    }
   };
 
   const saveNodeAsAsset = (node: CanvasNode) => {
@@ -264,8 +339,8 @@ export function AssetsTab({
               type="search"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder="搜索资产"
-              aria-label="搜索资产"
+              placeholder={onlyApproved ? "搜索过审资产" : "搜索资产"}
+              aria-label={onlyApproved ? "搜索过审资产" : "搜索资产"}
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)] py-1.5 pl-8 pr-2 text-[13px] outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
             />
           </label>
@@ -352,50 +427,52 @@ export function AssetsTab({
           </div>
         ) : null}
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
-            className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--dim)] hover:bg-[var(--hover)] hover:text-[var(--text)] disabled:opacity-40"
-          >
-            <IconUpload size={13} /> {uploading ? "上传中…" : "上传"}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShowNodePicker((v) => !v);
-              setShowTextForm(false);
-            }}
-            className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--dim)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
-            aria-expanded={showNodePicker}
-          >
-            <IconBookmark size={13} /> 存节点
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShowTextForm((v) => !v);
-              setShowNodePicker(false);
-            }}
-            className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--dim)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
-            aria-expanded={showTextForm}
-          >
-            <IconPlus size={13} /> 建文本
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*,video/*,audio/*"
-            multiple
-            className="hidden"
-            aria-label="上传素材到资产库"
-            onChange={(e) => {
-              void handleUploadFiles(e.target.files);
-              e.target.value = "";
-            }}
-          />
-        </div>
+        {!onlyApproved ? (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+              className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--dim)] hover:bg-[var(--hover)] hover:text-[var(--text)] disabled:opacity-40"
+            >
+              <IconUpload size={13} /> {uploading ? "上传中…" : "上传"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowNodePicker((v) => !v);
+                setShowTextForm(false);
+              }}
+              className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--dim)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
+              aria-expanded={showNodePicker}
+            >
+              <IconBookmark size={13} /> 存节点
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowTextForm((v) => !v);
+                setShowNodePicker(false);
+              }}
+              className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--dim)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
+              aria-expanded={showTextForm}
+            >
+              <IconPlus size={13} /> 建文本
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,video/*,audio/*"
+              multiple
+              className="hidden"
+              aria-label="上传素材到资产库"
+              onChange={(e) => {
+                void handleUploadFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
+          </div>
+        ) : null}
         {showNodePicker ? (
           <div className="max-h-44 space-y-1 overflow-y-auto rounded-md bg-[var(--surface-2)] p-2">
             {nodes.length === 0 ? (
@@ -464,8 +541,10 @@ export function AssetsTab({
           <p className="px-2 py-8 text-center text-[13px] text-[var(--dim)]">加载中…</p>
         ) : filtered.length === 0 ? (
           <p className="px-2 py-8 text-center text-[13px] text-[var(--dim)]">
-            {assets.length === 0
-              ? "资产库还是空的。生成的图片 / 视频 / 音频会自动进来，也可以上传素材、把画布节点存为资产，或新建一条文本资产"
+            {scopedAssets.length === 0
+              ? onlyApproved
+                ? "还没有过审资产。可在「资产」、画布节点或预览弹窗中标记过审"
+                : "资产库还是空的。生成的图片 / 视频 / 音频会自动进来，也可以上传素材、把画布节点存为资产，或新建一条文本资产"
               : "没有匹配的资产"}
           </p>
         ) : viewMode === "grid" ? (
@@ -474,12 +553,15 @@ export function AssetsTab({
               <AssetGridCard
                 key={asset.id}
                 asset={asset}
+                onlyApproved={onlyApproved}
                 manageMode={false}
                 selected={false}
                 onToggleSelect={() => undefined}
                 onPreview={() => onPreviewAsset(asset)}
                 onHover={onHoverAsset}
                 onInsert={() => onInsert(buildAssetInsertPayload(asset))}
+                onExport={() => void exportAssets([asset])}
+                onToggleApprove={() => requestToggleApprove(asset)}
                 onDelete={() => removeAsset.mutate(asset.id)}
               />
             ))}
@@ -514,6 +596,7 @@ export function AssetsTab({
                     <AssetRow
                       key={asset.id}
                       asset={asset}
+                      onlyApproved={onlyApproved}
                       manageMode={false}
                       selected={false}
                       onToggleSelect={() => undefined}
@@ -535,6 +618,8 @@ export function AssetsTab({
                       onPreview={() => onPreviewAsset(asset)}
                       onHover={onHoverAsset}
                       onInsert={() => onInsert(buildAssetInsertPayload(asset))}
+                      onExport={() => void exportAssets([asset])}
+                      onToggleApprove={() => requestToggleApprove(asset)}
                       onDelete={() => removeAsset.mutate(asset.id)}
                     />
                   ))}
@@ -555,13 +640,19 @@ export function AssetsTab({
             >
               {/* Header */}
               <div className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border)] px-5">
-                <h2 className="text-sm font-semibold">素材管理</h2>
+                <div className="flex items-center gap-3">
+                  <h2 className="text-sm font-semibold">素材管理</h2>
+                  {manageNotice ? (
+                    <span className="text-xs text-[var(--dim)]">{manageNotice}</span>
+                  ) : null}
+                </div>
                 <button
                   type="button"
                   onClick={() => {
                     setManageOpen(false);
                     setManageMulti(false);
                     setSelectedIds(new Set());
+                    setManageNotice(null);
                   }}
                   className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--dim)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
                   aria-label="关闭素材管理"
@@ -577,11 +668,11 @@ export function AssetsTab({
                   <p className="px-2 pb-1 text-xs font-medium text-[var(--dim)]">素材分类</p>
                   {(
                     [
-                      { key: "all", label: "全部素材", count: assets.length },
-                      { key: "image", label: "图片", count: assets.filter((a) => a.kind === "image").length },
-                      { key: "video", label: "视频", count: assets.filter((a) => a.kind === "video").length },
-                      { key: "audio", label: "音频", count: assets.filter((a) => a.kind === "audio").length },
-                      { key: "text", label: "文本", count: assets.filter((a) => a.kind === "text").length },
+                      { key: "all", label: onlyApproved ? "全部过审" : "全部素材", count: scopedAssets.length },
+                      { key: "image", label: "图片", count: scopedAssets.filter((a) => a.kind === "image").length },
+                      { key: "video", label: "视频", count: scopedAssets.filter((a) => a.kind === "video").length },
+                      { key: "audio", label: "音频", count: scopedAssets.filter((a) => a.kind === "audio").length },
+                      { key: "text", label: "文本", count: scopedAssets.filter((a) => a.kind === "text").length },
                     ] as const
                   ).map((cat) => {
                     const active = kindFilter === cat.key;
@@ -659,6 +750,34 @@ export function AssetsTab({
                         </button>
                         <button
                           type="button"
+                          disabled={selectedIds.size === 0 || exporting}
+                          onClick={() =>
+                            void exportAssets(filtered.filter((a) => selectedIds.has(a.id)))
+                          }
+                          className="rounded-full border border-[var(--border)] px-3 py-1 font-medium hover:bg-[var(--hover)] disabled:opacity-40"
+                        >
+                          {exporting ? "导出中…" : "导出"}
+                        </button>
+                        {!onlyApproved ? (
+                          <button
+                            type="button"
+                            disabled={selectedIds.size === 0 || setApproved.isPending}
+                            onClick={() => void batchSetApproved(true)}
+                            className="rounded-full bg-emerald-600 px-3 py-1 font-medium text-white disabled:opacity-40"
+                          >
+                            过审
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={selectedIds.size === 0 || setApproved.isPending}
+                          onClick={() => void batchSetApproved(false)}
+                          className="rounded-full border border-[var(--border)] px-3 py-1 font-medium hover:bg-[var(--hover)] disabled:opacity-40"
+                        >
+                          取消过审
+                        </button>
+                        <button
+                          type="button"
                           disabled={selectedIds.size === 0 || removeAsset.isPending}
                           onClick={() => void batchDeleteSelected()}
                           className="rounded-full bg-[var(--danger)] px-3 py-1 font-medium text-white disabled:opacity-40"
@@ -666,7 +785,16 @@ export function AssetsTab({
                           删除
                         </button>
                       </div>
-                    ) : null}
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={filtered.length === 0 || exporting}
+                        onClick={() => void exportAssets(filtered)}
+                        className="h-8 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-3.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--hover)] disabled:opacity-40"
+                      >
+                        {exporting ? "导出中…" : "全部导出"}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -689,16 +817,18 @@ export function AssetsTab({
                     >
                       {viewMode === "grid" ? <IconList size={15} /> : <IconGrid size={15} />}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={uploading}
-                      className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)] disabled:opacity-40"
-                      aria-label="上传素材"
-                      title="上传素材"
-                    >
-                      <IconPlus size={15} />
-                    </button>
+                    {!onlyApproved ? (
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={uploading}
+                        className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)] disabled:opacity-40"
+                        aria-label="上传素材"
+                        title="上传素材"
+                      >
+                        <IconPlus size={15} />
+                      </button>
+                    ) : null}
                     <label className="relative w-48">
                       <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]">
                         <IconSearch size={14} />
@@ -725,6 +855,7 @@ export function AssetsTab({
                           <AssetGridCard
                             key={asset.id}
                             asset={asset}
+                            onlyApproved={onlyApproved}
                             manageMode={manageMulti}
                             selected={selectedIds.has(asset.id)}
                             onToggleSelect={() => toggleSelect(asset.id)}
@@ -734,6 +865,8 @@ export function AssetsTab({
                               onInsert(buildAssetInsertPayload(asset));
                               setManageOpen(false);
                             }}
+                            onExport={() => void exportAssets([asset])}
+                            onToggleApprove={() => requestToggleApprove(asset)}
                             onDelete={() => removeAsset.mutate(asset.id)}
                           />
                         ))}
@@ -744,6 +877,7 @@ export function AssetsTab({
                           <AssetRow
                             key={asset.id}
                             asset={asset}
+                            onlyApproved={onlyApproved}
                             manageMode={manageMulti}
                             selected={selectedIds.has(asset.id)}
                             onToggleSelect={() => toggleSelect(asset.id)}
@@ -768,6 +902,8 @@ export function AssetsTab({
                               onInsert(buildAssetInsertPayload(asset));
                               setManageOpen(false);
                             }}
+                            onExport={() => void exportAssets([asset])}
+                            onToggleApprove={() => requestToggleApprove(asset)}
                             onDelete={() => removeAsset.mutate(asset.id)}
                           />
                         ))}
@@ -777,6 +913,36 @@ export function AssetsTab({
                 </main>
               </div>
             </div>,
+            document.body,
+          )
+        : null}
+      {unapproveTarget && typeof document !== "undefined"
+        ? createPortal(
+            <DialogShell
+              title="确认取消过审"
+              description={`确定要取消「${unapproveTarget.label}」的过审状态吗？取消后将从过审资产中移除。`}
+              onClose={() => {
+                if (!setApproved.isPending) setUnapproveTarget(null);
+              }}
+            >
+              <FooterButtons
+                confirmLabel={setApproved.isPending ? "处理中…" : "确认取消过审"}
+                disabled={setApproved.isPending}
+                onCancel={() => setUnapproveTarget(null)}
+                onConfirm={() => {
+                  const target = unapproveTarget;
+                  void setApproved
+                    .mutateAsync({ ids: target.ids, approved: false })
+                    .then(() => {
+                      setUnapproveTarget(null);
+                      if (target.fromMulti) {
+                        setSelectedIds(new Set());
+                        setManageMulti(false);
+                      }
+                    });
+                }}
+              />
+            </DialogShell>,
             document.body,
           )
         : null}
@@ -802,21 +968,27 @@ function buildAssetInsertPayload(asset: Asset): InsertAssetPayload {
 
 function AssetGridCard({
   asset,
+  onlyApproved = false,
   manageMode,
   selected,
   onToggleSelect,
   onPreview,
   onHover,
   onInsert,
+  onExport,
+  onToggleApprove,
   onDelete,
 }: {
   asset: Asset;
+  onlyApproved?: boolean;
   manageMode: boolean;
   selected: boolean;
   onToggleSelect: () => void;
   onPreview: () => void;
   onHover: (asset: Asset | null) => void;
   onInsert: () => void;
+  onExport: () => void;
+  onToggleApprove: () => void;
   onDelete: () => void;
 }) {
   const mediaUrl = asset.mediaUrl ?? (isMediaUrl(asset.content) ? asset.content : null);
@@ -899,32 +1071,90 @@ function AssetGridCard({
             <IconCheck size={12} />
           </span>
         ) : (
-          <div className="absolute right-1 top-1 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onInsert();
-              }}
-              className="flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-white hover:bg-black"
-              aria-label={`插入资产 ${asset.title} 到画布`}
-              title="插入到画布"
-            >
-              <IconInsert size={12} />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onDelete();
-              }}
-              className="flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-white hover:bg-[var(--danger)]"
-              aria-label={`删除资产 ${asset.title}`}
-              title="删除"
-            >
-              <IconTrash size={12} />
-            </button>
-          </div>
+          <>
+            {asset.approved ? (
+              <span
+                className="pointer-events-none absolute left-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-white shadow"
+                title="已过审"
+                aria-label="已过审"
+              >
+                <IconCheck size={12} />
+              </span>
+            ) : null}
+            <div className="absolute right-1 top-1 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+              {onlyApproved ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onExport();
+                    }}
+                    className="flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-white hover:bg-black"
+                    aria-label={`导出资产 ${asset.title}`}
+                    title="导出"
+                  >
+                    <IconDownload size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleApprove();
+                    }}
+                    className="flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-white hover:bg-[var(--danger)]"
+                    aria-label={`取消过审 ${asset.title}`}
+                    title="取消过审"
+                  >
+                    <IconX size={12} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleApprove();
+                    }}
+                    className={`flex h-6 w-6 items-center justify-center rounded-full text-white ${
+                      asset.approved
+                        ? "bg-emerald-500 hover:bg-emerald-600"
+                        : "bg-black/75 hover:bg-emerald-600"
+                    }`}
+                    aria-label={asset.approved ? `取消过审 ${asset.title}` : `标记过审 ${asset.title}`}
+                    title={asset.approved ? "取消过审" : "标记过审"}
+                  >
+                    <IconCheck size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onInsert();
+                    }}
+                    className="flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-white hover:bg-black"
+                    aria-label={`插入资产 ${asset.title} 到画布`}
+                    title="插入到画布"
+                  >
+                    <IconInsert size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDelete();
+                    }}
+                    className="flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-white hover:bg-[var(--danger)]"
+                    aria-label={`删除资产 ${asset.title}`}
+                    title="删除"
+                  >
+                    <IconTrash size={12} />
+                  </button>
+                </>
+              )}
+            </div>
+          </>
         )}
       </div>
       <div className="flex items-center justify-between gap-1 px-2 py-1.5">
@@ -937,6 +1167,7 @@ function AssetGridCard({
 
 function AssetRow({
   asset,
+  onlyApproved = false,
   manageMode,
   selected,
   onToggleSelect,
@@ -949,9 +1180,12 @@ function AssetRow({
   onPreview,
   onHover,
   onInsert,
+  onExport,
+  onToggleApprove,
   onDelete,
 }: {
   asset: Asset;
+  onlyApproved?: boolean;
   manageMode: boolean;
   selected: boolean;
   onToggleSelect: () => void;
@@ -966,6 +1200,8 @@ function AssetRow({
    * only reports which asset is hovered. */
   onHover: (asset: Asset | null) => void;
   onInsert: () => void;
+  onExport: () => void;
+  onToggleApprove: () => void;
   onDelete: () => void;
 }) {
   // Media assets carry their real blob (generated results, uploads,
@@ -1114,24 +1350,60 @@ function AssetRow({
           >
             <IconEye size={16} />
           </button>
-          <button
-            type="button"
-            onClick={onInsert}
-            className="hit-40 flex h-8 w-7 shrink-0 items-center justify-center rounded text-[var(--accent)] hover:bg-[var(--hover-strong)]"
-            aria-label={`插入资产 ${asset.title} 到画布`}
-            title="插入到画"
-          >
-            <IconInsert size={15} />
-          </button>
-          <button
-            type="button"
-            onClick={onDelete}
-            className="hit-40 flex h-8 w-7 shrink-0 items-center justify-center rounded text-[var(--dim)] hover:bg-[var(--hover-strong)] hover:text-[var(--danger)]"
-            aria-label={`删除资产 ${asset.title}`}
-            title="删除"
-          >
-            <IconTrash size={15} />
-          </button>
+          {onlyApproved ? (
+            <>
+              <button
+                type="button"
+                onClick={onExport}
+                className={iconBtnClass}
+                aria-label={`导出资产 ${asset.title}`}
+                title="导出"
+              >
+                <IconDownload size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={onToggleApprove}
+                className="hit-40 flex h-8 w-7 shrink-0 items-center justify-center rounded text-[var(--dim)] hover:bg-[var(--hover-strong)] hover:text-[var(--danger)]"
+                aria-label={`取消过审 ${asset.title}`}
+                title="取消过审"
+              >
+                <IconX size={15} />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onToggleApprove}
+                className={`hit-40 flex h-8 w-7 shrink-0 items-center justify-center rounded hover:bg-[var(--hover-strong)] ${
+                  asset.approved ? "text-emerald-500" : "text-[var(--dim)] hover:text-emerald-500"
+                }`}
+                aria-label={asset.approved ? `取消过审 ${asset.title}` : `标记过审 ${asset.title}`}
+                title={asset.approved ? "取消过审" : "标记过审"}
+              >
+                <IconCheck size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={onInsert}
+                className="hit-40 flex h-8 w-7 shrink-0 items-center justify-center rounded text-[var(--accent)] hover:bg-[var(--hover-strong)]"
+                aria-label={`插入资产 ${asset.title} 到画布`}
+                title="插入到画"
+              >
+                <IconInsert size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={onDelete}
+                className="hit-40 flex h-8 w-7 shrink-0 items-center justify-center rounded text-[var(--dim)] hover:bg-[var(--hover-strong)] hover:text-[var(--danger)]"
+                aria-label={`删除资产 ${asset.title}`}
+                title="删除"
+              >
+                <IconTrash size={15} />
+              </button>
+            </>
+          )}
         </span>
       </span>
     </div>

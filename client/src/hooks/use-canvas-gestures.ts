@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
   type Dispatch,
@@ -8,6 +9,7 @@ import {
 } from "react";
 import type { CanvasTool } from "../components/CanvasToolbar";
 import {
+  computeEdgeAutoPanVelocity,
   computePinchViewport,
   createPinchState,
   MAX_ZOOM,
@@ -168,6 +170,74 @@ const {
   updateSelectedEdgeId,
 });
 
+const autoPanRafRef = useRef<number | null>(null);
+const autoPanLastTimeRef = useRef(0);
+const autoPanPointerRef = useRef({ x: 0, y: 0 });
+const autoPanMovedRef = useRef(false);
+
+const stopAutoPan = useCallback(() => {
+  if (autoPanRafRef.current !== null) {
+    cancelAnimationFrame(autoPanRafRef.current);
+    autoPanRafRef.current = null;
+  }
+  autoPanLastTimeRef.current = 0;
+}, []);
+
+useEffect(() => {
+  if (!connecting) stopAutoPan();
+}, [connecting, stopAutoPan]);
+
+useEffect(() => () => stopAutoPan(), [stopAutoPan]);
+
+const syncAutoPan = useCallback(
+  (clientX: number, clientY: number) => {
+    autoPanPointerRef.current = { x: clientX, y: clientY };
+    const conn = connectingRef.current;
+    const el = canvasRef.current;
+    if (!conn || pendingConnectRef.current || !el) {
+      stopAutoPan();
+      return;
+    }
+    const vel = computeEdgeAutoPanVelocity(clientX, clientY, el.getBoundingClientRect());
+    if (vel.vx === 0 && vel.vy === 0) {
+      stopAutoPan();
+      return;
+    }
+    if (autoPanRafRef.current !== null) return;
+    autoPanLastTimeRef.current = performance.now();
+    const step = (now: number) => {
+      autoPanRafRef.current = null;
+      const curConn = connectingRef.current;
+      const curEl = canvasRef.current;
+      if (!curConn || pendingConnectRef.current || !curEl) {
+        autoPanLastTimeRef.current = 0;
+        return;
+      }
+      const ptr = autoPanPointerRef.current;
+      const curVel = computeEdgeAutoPanVelocity(ptr.x, ptr.y, curEl.getBoundingClientRect());
+      if (curVel.vx === 0 && curVel.vy === 0) {
+        autoPanLastTimeRef.current = 0;
+        return;
+      }
+      const dt = Math.min((now - autoPanLastTimeRef.current) / 1000, 0.05);
+      autoPanLastTimeRef.current = now;
+      if (dt > 0) {
+        const vp = viewportRef.current;
+        applyViewport(
+          { ...vp, x: vp.x + curVel.vx * dt, y: vp.y + curVel.vy * dt },
+          false,
+        );
+        autoPanMovedRef.current = true;
+        setMouseWorld(screenToWorld(ptr.x, ptr.y));
+        setConnectTargetId(computeDropTarget(ptr.x, ptr.y, curConn).nodeId);
+      }
+      autoPanRafRef.current = requestAnimationFrame(step);
+    };
+    autoPanRafRef.current = requestAnimationFrame(step);
+  },
+  [applyViewport, canvasRef, computeDropTarget, connectingRef, pendingConnectRef, screenToWorld, setConnectTargetId, setMouseWorld, stopAutoPan, viewportRef],
+);
+
 // Long-press sub-domain (use-long-press.ts): the armed ~500ms
 // touch long-press that fires the context menu; the dispatchers
 // arm its timer on pointer-down and disarm it on move/up.
@@ -253,6 +323,7 @@ const onCanvasPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
         y: e.clientY,
       };
       const conn: ConnectingState = { nodeId, handleType };
+      autoPanMovedRef.current = false;
       connectingRef.current = conn;
       setConnecting(conn);
       setConnectTargetId(null);
@@ -442,6 +513,7 @@ const handleWindowPointerMove = useCallback(
     if (conn && !pendingConnectRef.current) {
       setMouseWorld(screenToWorld(e.clientX, e.clientY));
       setConnectTargetId(computeDropTarget(e.clientX, e.clientY, conn).nodeId);
+      syncAutoPan(e.clientX, e.clientY);
     }
     const gesture = gestureRef.current;
     if (!gesture) return;
@@ -498,7 +570,7 @@ const handleWindowPointerMove = useCallback(
     setSelectionBox(nextBox);
     updateSelectedIds(nextSelected);
   },
-  [applyViewport, cancelLongPress, computeDropTarget, screenToWorld, updateSelectedIds],
+  [applyViewport, cancelLongPress, computeDropTarget, screenToWorld, syncAutoPan, updateSelectedIds],
 );
 
 const handleWindowPointerUp = useCallback(
@@ -521,6 +593,11 @@ const handleWindowPointerUp = useCallback(
     }
     const conn = connectingRef.current;
     if (conn && !pendingConnectRef.current) {
+      stopAutoPan();
+      if (autoPanMovedRef.current) {
+        autoPanMovedRef.current = false;
+        scheduleSave();
+      }
       const drop = computeDropTarget(e.clientX, e.clientY, conn);
       const hp = handlePressRef.current;
       handlePressRef.current = null;
@@ -610,10 +687,11 @@ const handleWindowPointerUp = useCallback(
       setSelectionBox(null);
     }
   },
-  [addConnection, cancelLongPress, clearConnecting, computeDropTarget, scheduleSave, screenToWorld, setEditorSuppressed, updateSelectedEdgeId, updateSelectedIds],
+    [addConnection, cancelLongPress, clearConnecting, computeDropTarget, scheduleSave, screenToWorld, setEditorSuppressed, stopAutoPan, updateSelectedEdgeId, updateSelectedIds],
 );
 
   const onWindowBlur = useCallback(() => {
+    stopAutoPan();
     spaceRef.current = false;
     setSpaceDown(false);
     gestureRef.current = null;
@@ -622,7 +700,7 @@ const handleWindowPointerUp = useCallback(
     activePointersRef.current.clear();
     pinchStaleRef.current.clear();
     cancelLongPress();
-  }, [cancelLongPress]);
+  }, [cancelLongPress, stopAutoPan]);
 
   const { onCanvasContextMenu, onCanvasDoubleClick } = useCanvasShortcuts({
     canvasRef,

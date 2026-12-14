@@ -208,17 +208,33 @@ export function formatPortDefault(port: WorkflowPort): string {
 }
 
 export function numericInputStep(port: WorkflowPort): number | "any" {
+  if (port.role === "duration") return 1;
   if (typeof port.step === "number" && port.step > 0) return port.step;
   if (
     port.role === "megapixels" ||
     port.role === "denoise" ||
     port.role === "cfg" ||
-    port.role === "duration" ||
     port.role === "fps"
   ) {
     return "any";
   }
   return 1;
+}
+
+export function numericInputMin(port: WorkflowPort): number | undefined {
+  if (port.role === "duration") {
+    return typeof port.min === "number" && Number.isFinite(port.min) ? Math.max(0, port.min) : 0;
+  }
+  return port.min;
+}
+
+export function numericInputValue(
+  port: WorkflowPort,
+  val: string | number | undefined,
+): string {
+  if (val !== undefined) return String(val);
+  if (port.role === "seed") return "";
+  return formatPortDefault(port);
 }
 
 export function workflowKindTag(wf: WorkflowSummary): string {

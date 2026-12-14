@@ -2,7 +2,7 @@ import { useState, type ComponentProps, type Dispatch, type RefObject, type SetS
 import logoUrl from "../assets/logo.png";
 import type { computeAppViewState } from "../canvas-derived";
 import type { Viewport } from "../hooks/gesture-math";
-import { IconBookOpen, IconGrid, IconList, IconPlus } from "../icons";
+import { IconBookOpen, IconCheck, IconGrid, IconList, IconPlus } from "../icons";
 import { ASSET_DRAG_MIME, type Asset, type CanvasNode, type InsertAssetPayload } from "../types";
 import { BottomToolbarSection } from "./BottomToolbarSection";
 import { CanvasControlsOverlay } from "./CanvasControlsOverlay";
@@ -82,6 +82,7 @@ export type AppCanvasWorkspaceProps = {
   onMergeVideos: StageProps["onMergeVideos"];
   onMergeRelayVideos?: StageProps["onMergeRelayVideos"];
   onExportVideos: StageProps["onExportVideos"];
+  onApproveSelection?: StageProps["onApproveSelection"];
   bottomToolbar: Omit<ToolbarProps, "keyboardUp" | "canvasTool" | "multiSelectMode" | "setMultiSelectMode" | "hasSelection" | "showMediaInfo">;
   zoomTo: ControlsProps["zoomTo"];
   fitView: ControlsProps["fitView"];
@@ -119,6 +120,7 @@ export function AppCanvasWorkspace(p: AppCanvasWorkspaceProps) {
           [
             { tab: "assets" as const, label: "资产", icon: <IconGrid size={16} /> },
             { tab: "canvas" as const, label: "画布节点", icon: <IconList size={16} /> },
+            { tab: "approved" as const, label: "过审资产", icon: <IconCheck size={16} /> },
             { tab: "prompts" as const, label: "提示词库", icon: <IconBookOpen size={16} /> },
           ]
         ).map((item) => {
@@ -230,6 +232,7 @@ export function AppCanvasWorkspace(p: AppCanvasWorkspaceProps) {
         ) : (
           <>
             <CanvasStage
+              projectId={p.projectId}
               viewport={p.viewport}
               renderEdges={view.renderEdges}
               renderNodes={view.renderNodes}
@@ -277,6 +280,7 @@ export function AppCanvasWorkspace(p: AppCanvasWorkspaceProps) {
               onMergeVideos={p.onMergeVideos}
               onMergeRelayVideos={p.onMergeRelayVideos}
               onExportVideos={p.onExportVideos}
+              onApproveSelection={p.onApproveSelection}
             />
             <HoverMediaPreview
               data={view.hoverData}

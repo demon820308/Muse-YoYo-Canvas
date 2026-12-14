@@ -20,6 +20,7 @@ import {
 import {
   extractHistoryOutputs,
   prepareWorkflowExecution,
+  resolveBootWorkflowPrompt,
   resolveEnabledOutputIds,
 } from "../comfyui-workflows";
 
@@ -281,6 +282,36 @@ describe("comfyui-workflows execution helpers", () => {
     expect([...(resolveEnabledOutputIds(outputs, ["68", "98"]) ?? [])]).toEqual(["68", "98"]);
     expect([...(resolveEnabledOutputIds(outputs, []) ?? [])]).toEqual([]);
     expect(resolveEnabledOutputIds([], undefined)).toBeNull();
+  });
+
+  test("resolveBootWorkflowPrompt resolves direct/default prompt text and never leaks workflow config JSON", async () => {
+    const wf = {
+      id: "wf-boot",
+      name: "boot-test",
+      source: "saved" as const,
+      ui: null,
+      api: {},
+      ports: [
+        {
+          key: "6.prompt",
+          name: "prompt",
+          kind: "text" as const,
+          role: "prompt",
+          nodeId: "6",
+          targets: [{ nodeId: "6", input: "text" }],
+          defaultValue: "default prompt text",
+        },
+      ],
+      outputs: [],
+      warnings: [],
+      hasMarkers: false,
+      updatedAt: Date.now(),
+    };
+    const fakeDb = {} as any;
+    expect(
+      await resolveBootWorkflowPrompt(fakeDb, wf, { values: { "6.prompt": "actual shot prompt" } }),
+    ).toBe("actual shot prompt");
+    expect(await resolveBootWorkflowPrompt(fakeDb, wf, {})).toBe("default prompt text");
   });
 });
 

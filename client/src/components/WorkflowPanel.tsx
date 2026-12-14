@@ -6,7 +6,9 @@ import {
   computeResolutionPreview,
   formatPortDefault,
   matchesPortKind,
+  numericInputMin,
   numericInputStep,
+  numericInputValue,
   parseWorkflowContent,
   portKeyOf,
   resolveConnectedMediaSize,
@@ -180,9 +182,9 @@ export function WorkflowPanel({
           <input
             type="number"
             step={numericInputStep(port)}
-            min={port.min}
+            min={numericInputMin(port)}
             max={port.max}
-            value={directVal !== undefined ? String(directVal) : ""}
+            value={numericInputValue(port, directVal)}
             placeholder={
               port.role === "seed"
                 ? (cfg.lastSeeds?.[pk] ?? cfg.lastSeeds?.[port.name]) != null
@@ -193,6 +195,24 @@ export function WorkflowPanel({
             onChange={(e) => {
               const nextValues = { ...(cfg.values ?? {}), [pk]: e.target.value };
               saveCfg({ ...cfg, values: nextValues });
+            }}
+            onBlur={(e) => {
+              const raw = e.target.value.trim();
+              if (port.role !== "seed" && raw === "") {
+                const nextValues = { ...(cfg.values ?? {}) };
+                delete nextValues[pk];
+                delete nextValues[port.name];
+                saveCfg({ ...cfg, values: nextValues });
+                return;
+              }
+              if (port.role === "duration") {
+                const n = Number(raw);
+                const minVal = numericInputMin(port) ?? 0;
+                if (Number.isFinite(n) && n < minVal) {
+                  const nextValues = { ...(cfg.values ?? {}), [pk]: String(minVal) };
+                  saveCfg({ ...cfg, values: nextValues });
+                }
+              }
             }}
             className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)] outline-none focus:border-[var(--accent)]"
           />

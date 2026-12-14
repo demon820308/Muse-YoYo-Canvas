@@ -71,6 +71,31 @@ export function useWorkspaceUi() {
     },
   });
 
+  const approveNodes = useMutation({
+    mutationFn: (args: { projectId: string; nodeIds: string[]; approved?: boolean }) =>
+      api.approveCanvasNodes(args),
+    onSuccess: (res, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["assets"] });
+      const action = vars.approved === false ? "取消过审" : "标记为过审资产";
+      showToast(res.count > 1 ? `已将 ${res.count} 个节点${action}` : `已${action}`);
+    },
+    onError: (err) => {
+      showToast(err instanceof Error ? err.message : "操作失败");
+    },
+  });
+
+  const setAssetApproved = useMutation({
+    mutationFn: (args: { projectId: string; ids: string[]; approved: boolean }) =>
+      api.setAssetsApproved(args),
+    onSuccess: (_res, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["assets"] });
+      showToast(vars.approved ? "已标记为过审资产" : "已取消过审");
+    },
+    onError: (err) => {
+      showToast(err instanceof Error ? err.message : "操作失败");
+    },
+  });
+
   const openDialog = useCallback((d: NonNullable<ProjectDialogState>) => {
     setDialog(d);
     setDialogName(d.mode === "rename" ? d.name : "");
@@ -114,5 +139,7 @@ export function useWorkspaceUi() {
     setClearConfirmOpen,
     openDialog,
     saveAsAsset,
+    approveNodes,
+    setAssetApproved,
   };
 }

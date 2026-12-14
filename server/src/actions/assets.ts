@@ -3,7 +3,7 @@
 
 import { defineAction, z } from "@hatch/space-sdk";
 import { Contracts } from "@space/privileged";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, or } from "drizzle-orm";
 import * as schema from "../schema";
 import { nodeType, nodeShape, okResponse, blobUrl, toNode, parseTags } from "./contracts";
 import { getNodeRow, getProjectRow } from "./graph-helpers";
@@ -34,6 +34,7 @@ export const AssetsActions = {
           filePath: z.string().nullable(),
           posterBlobKey: z.string().nullable(),
           posterUrl: z.string().nullable(),
+          approved: z.boolean(),
         }),
       ),
     }),
@@ -61,6 +62,7 @@ export const AssetsActions = {
           filePath: a.filePath,
           posterBlobKey: a.posterBlobKey,
           posterUrl: await blobUrl(ctx, a.posterBlobKey),
+          approved: Boolean(a.approved),
         })),
       );
       return { assets };
@@ -412,6 +414,97 @@ export const AssetsActions = {
         .where(eq(schema.assets.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  setAssetsApproved: defineAction({
+    description:
+      "Marks one or more project assets as approved (过审) or unapproved.",
+    request: z.object({
+      projectId: z.string(),
+      ids: z.array(z.string()).min(1),
+      approved: z.boolean(),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.assets)
+        .set({ approved: args.approved })
+        .where(
+          and(
+            eq(schema.assets.projectId, args.projectId),
+            inArray(schema.assets.id, args.ids),
+          ),
+        );
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  approveCanvasNodes: defineAction({
+    description:
+      "Marks one or more canvas nodes as approved assets in the project's asset library, reusing existing asset rows by sourceNodeId or mediaBlobKey when present.",
+    request: z.object({
+      projectId: z.string(),
+      nodeIds: z.array(z.string()).min(1),
+      approved: z.boolean().default(true),
+    }),
+    response: z.object({ count: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const project = await getProjectRow(db, args.projectId);
+      if (!project) throw new Error("approveCanvasNodes: project not found");
+      const nodes = await db
+        .select()
+        .from(schema.canvasNodes)
+        .where(
+          and(
+            eq(schema.canvasNodes.projectId, args.projectId),
+            inArray(schema.canvasNodes.id, args.nodeIds),
+          ),
+        );
+      let count = 0;
+      for (const node of nodes) {
+        if (node.type === "group") continue;
+        const matchCond = node.mediaBlobKey
+          ? or(
+              eq(schema.assets.sourceNodeId, node.id),
+              eq(schema.assets.mediaBlobKey, node.mediaBlobKey),
+            )
+          : eq(schema.assets.sourceNodeId, node.id);
+        const existing = await db
+          .select({ id: schema.assets.id })
+          .from(schema.assets)
+          .where(and(eq(schema.assets.projectId, args.projectId), matchCond))
+          .limit(1);
+        if (existing[0]) {
+          await db
+            .update(schema.assets)
+            .set({ approved: args.approved })
+            .where(eq(schema.assets.id, existing[0].id));
+        } else {
+          await db.insert(schema.assets).values({
+            id: crypto.randomUUID(),
+            projectId: args.projectId,
+            kind: node.type,
+            title: node.title,
+            content: node.content,
+            prompt: node.prompt,
+            color: node.color,
+            tags: "[]",
+            sourceNodeId: node.id,
+            mediaBlobKey: node.mediaBlobKey,
+            mimeType: node.mimeType,
+            filePath: node.filePath,
+            posterBlobKey: node.posterBlobKey,
+            approved: args.approved,
+          });
+        }
+        count += 1;
+      }
+      ctx.invalidateQueries();
+      return { count };
     },
   }),
 };

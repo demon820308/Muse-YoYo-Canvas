@@ -15,11 +15,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
 IconCamera,
+IconCheck,
 IconCopy,
 IconDownload,
 IconEllipsis,
 IconFileText,
-IconFolderPlus,
 IconGrid,
 IconImage,
 IconInfo,
@@ -57,7 +57,7 @@ export type ToolbarHandlers = {
   onInfo: (node: CanvasNode) => void;
   onDelete: (node: CanvasNode) => void;
   onRetry: (node: CanvasNode) => void;
-  onSaveAsset: (node: CanvasNode) => void;
+  onApproveAsset?: (node: CanvasNode) => void;
   onDownload: (node: CanvasNode) => void;
   onUngroup: (node: CanvasNode) => void;
   onToggleDialog: (node: CanvasNode) => void;
@@ -239,13 +239,17 @@ export function HoverToolbar({
       : []),
     ...(hasMedia || isText || (isTextSourceType(node.type) && node.type !== "config")
       ? [
-          {
-            id: "saveAsset",
-            title: "存入资产库",
-            label: "存资产",
-            icon: <IconFolderPlus size={16} />,
-            onClick: () => handlers.onSaveAsset(node),
-          },
+          ...(handlers.onApproveAsset
+            ? [
+                {
+                  id: "approveAsset",
+                  title: "标记为过审资产",
+                  label: "过审",
+                  icon: <IconCheck size={16} />,
+                  onClick: () => handlers.onApproveAsset?.(node),
+                },
+              ]
+            : []),
         ]
       : []),
     ...(hasMedia

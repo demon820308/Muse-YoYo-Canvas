@@ -977,6 +977,43 @@ export async function stopComfyNodeTask(node: NodeRow): Promise<boolean> {
   return true;
 }
 
+export async function resolveBootWorkflowPrompt(
+  db: Db,
+  wf: WorkflowRecord,
+  cfg: { bindings?: Record<string, string>; values?: Record<string, any> },
+): Promise<string> {
+  const bindings = cfg.bindings ?? {};
+  const values = cfg.values ?? {};
+  const promptTexts: string[] = [];
+  for (const port of wf.ports ?? []) {
+    const prole = port.role || port.kind;
+    if (port.kind !== "text" || prole !== "prompt") continue;
+    const pname = port.name;
+    const pkey = port.key || pname;
+    const boundId = bindings[pkey] || bindings[pname];
+    let textVal = "";
+    if (boundId) {
+      const u = await getNodeRow(db, boundId);
+      if (u) {
+        const raw = (u.prompt || u.content || "").trim();
+        if (u.type === "text" || u.type === "config" || u.type === "prompt-reverse") {
+          textVal = (await buildGenerationContext(db, u, raw)).prompt;
+        } else {
+          textVal = raw;
+        }
+      }
+    } else if (pkey in values && values[pkey] !== "" && values[pkey] !== undefined) {
+      textVal = String(values[pkey]);
+    } else if (pname in values && values[pname] !== "" && values[pname] !== undefined) {
+      textVal = String(values[pname]);
+    } else if (port.defaultValue !== undefined && port.defaultValue !== null) {
+      textVal = String(port.defaultValue);
+    }
+    if (textVal.trim()) promptTexts.push(textVal.trim());
+  }
+  return promptTexts.join("\n").trim();
+}
+
 export async function recoverComfyWorkflowsOnBoot(ctx: Ctx, db: Db): Promise<void> {
   const workingRows = await db
     .select()
@@ -990,10 +1027,17 @@ export async function recoverComfyWorkflowsOnBoot(ctx: Ctx, db: Db): Promise<voi
     let wfName = node.title || "ComfyUI";
     const outputMetaById = new Map<string, WorkflowOutput>();
     let enabledOutputIds: Set<string> | null = null;
+    // Workflow nodes store JSON config in `content`, never a prompt.
+    let effectivePrompt =
+      node.type === "workflow"
+        ? (node.prompt || "").trim()
+        : (node.prompt || node.content || "").trim();
     if (node.type === "workflow") {
       try {
         const cfg = JSON.parse(node.content || "{}") as {
           workflowId?: string;
+          bindings?: Record<string, string>;
+          values?: Record<string, any>;
           enabledOutputs?: unknown;
         };
         if (cfg.workflowId) {
@@ -1002,6 +1046,9 @@ export async function recoverComfyWorkflowsOnBoot(ctx: Ctx, db: Db): Promise<voi
             wfName = wf.name;
             for (const o of wf.outputs) outputMetaById.set(o.nodeId, o);
             enabledOutputIds = resolveEnabledOutputIds(wf.outputs ?? [], cfg.enabledOutputs);
+            if (!effectivePrompt) {
+              effectivePrompt = await resolveBootWorkflowPrompt(db, wf, cfg);
+            }
           }
         }
       } catch {
@@ -1014,7 +1061,7 @@ export async function recoverComfyWorkflowsOnBoot(ctx: Ctx, db: Db): Promise<voi
       nodeId: node.id,
       promptId,
       workflowName: wfName,
-      effectivePrompt: (node.prompt || node.content || "").trim(),
+      effectivePrompt,
       outputMetaById,
       enabledOutputIds,
       inPlaceLanding: node.type !== "workflow",

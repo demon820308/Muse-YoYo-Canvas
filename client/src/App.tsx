@@ -98,7 +98,7 @@ export function App() {
     pickingDir, setPickingDir, toast, showToast,
     kbInset, keyboardUp, recomputePanelTextFocus,
     backgroundMode, setBackgroundMode, themeMode, setThemeMode, showMediaInfo, setShowMediaInfo,
-    clearConfirmOpen, setClearConfirmOpen, openDialog, saveAsAsset,
+    clearConfirmOpen, setClearConfirmOpen, openDialog, approveNodes, setAssetApproved,
   } = useWorkspaceUi();
   // Base tool for background drags; Ctrl / Space temporarily inverts it.
   const [canvasTool, setCanvasTool] = useState<CanvasTool>("pan");
@@ -462,7 +462,8 @@ export function App() {
     openNodePreview,
     runTool,
     runGeneration,
-    saveAsAssetMutate: (node) => saveAsAsset.mutate(node),
+    approveNodeMutate: (node) =>
+      approveNodes.mutate({ projectId: node.projectId, nodeIds: [node.id] }),
     beginRunFeedback,
     settleRunFeedback,
   });
@@ -561,10 +562,19 @@ export function App() {
       let grouped = 0;
       let savedPrompts = 0;
       const genIds: string[] = [];
+      let lastTouchedNodeId: string | null = null;
 
       const resolveNodeId = (raw?: string): string | undefined => {
         if (!raw) return undefined;
-        return tempToReal.get(raw) ?? raw;
+        const direct = tempToReal.get(raw) ?? raw;
+        if (nextNodes.some((n) => n.id === direct)) return direct;
+        // Fallback: LLM sometimes passes display seq like "#172" or "172" instead of UUID id.
+        const seqMatch = direct.match(/^#?(\d+)$/);
+        if (seqMatch) {
+          const bySeq = nextNodes.find((n) => n.seq === Number(seqMatch[1]));
+          if (bySeq) return bySeq.id;
+        }
+        return direct;
       };
 
       const vp = viewportRef.current;
@@ -602,6 +612,7 @@ export function App() {
                 : res.node;
             nextNodes.push(insertedNode);
             if (op.tempId) tempToReal.set(op.tempId, insertedNode.id);
+            lastTouchedNodeId = insertedNode.id;
             inserted += 1;
           } catch (err) {
             const cachedAssets = queryClient.getQueryData<{ assets: Asset[] }>([
@@ -628,6 +639,7 @@ export function App() {
               if (built) {
                 nextNodes.push(built);
                 if (op.tempId) tempToReal.set(op.tempId, built.id);
+                lastTouchedNodeId = built.id;
                 inserted += 1;
               }
             } else {
@@ -681,6 +693,7 @@ export function App() {
           if (built) {
             nextNodes.push(built);
             if (op.tempId) tempToReal.set(op.tempId, built.id);
+            lastTouchedNodeId = built.id;
             created += 1;
           }
         } else if (op.op === "update_node") {
@@ -705,7 +718,10 @@ export function App() {
               ...(op.genDuration !== undefined ? { genDuration: op.genDuration } : {}),
             };
           });
-          if (hit) updated += 1;
+          if (hit) {
+            lastTouchedNodeId = targetId;
+            updated += 1;
+          }
         } else if (op.op === "delete_node") {
           const targetId = resolveNodeId(op.nodeId);
           if (!targetId) continue;
@@ -796,7 +812,7 @@ export function App() {
         await flushSave();
       }
       const focusTargetId =
-        genIds[0] ?? nextNodes[nextNodes.length - 1]?.id ?? null;
+        genIds[0] ?? lastTouchedNodeId ?? nextNodes[nextNodes.length - 1]?.id ?? null;
       if ((created || inserted || updated) && focusTargetId) {
         requestAnimationFrame(() => highlightAgentNode(focusTargetId));
       }
@@ -1021,6 +1037,13 @@ export function App() {
         onMergeVideos={() => mergeSelectedVideos(multiSelectedVideos)}
         onMergeRelayVideos={(videos) => mergeSelectedVideos(videos, 1)}
         onExportVideos={() => exportSelectedVideos(multiSelectedVideos)}
+        onApproveSelection={() => {
+          if (!projectId) return;
+          const nodeIds = nodes
+            .filter((n) => selectedIds.has(n.id) && !n.hidden && n.type !== "group")
+            .map((n) => n.id);
+          if (nodeIds.length > 0) approveNodes.mutate({ projectId, nodeIds });
+        }}
         bottomToolbar={{
           canUndo,
           canRedo,
@@ -1175,6 +1198,16 @@ export function App() {
         showToast={showToast}
         previewTarget={previewTarget}
         setPreviewTarget={setPreviewTarget}
+        onTogglePreviewApprove={(target) => {
+          if (!projectId) return;
+          const nextApproved = !target.approved;
+          if (target.assetId) {
+            setAssetApproved.mutate({ projectId, ids: [target.assetId], approved: nextApproved });
+          } else if (target.nodeId) {
+            approveNodes.mutate({ projectId, nodeIds: [target.nodeId], approved: nextApproved });
+          }
+          setPreviewTarget((prev) => (prev ? { ...prev, approved: nextApproved } : null));
+        }}
         composerNode={composerNode ?? null}
         composerReferences={composerReferences}
         composerStyle={composerStyle}

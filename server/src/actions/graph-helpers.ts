@@ -119,6 +119,28 @@ export function findFreeSpot(
   return { x: baseX, y: baseY };
 }
 
+async function loadObstacleRects(
+  db: Db,
+  projectId: string,
+  excludeId?: string,
+): Promise<Rect[]> {
+  const rows = await db
+    .select({
+      id: schema.canvasNodes.id,
+      type: schema.canvasNodes.type,
+      hidden: schema.canvasNodes.hidden,
+      x: schema.canvasNodes.x,
+      y: schema.canvasNodes.y,
+      width: schema.canvasNodes.width,
+      height: schema.canvasNodes.height,
+    })
+    .from(schema.canvasNodes)
+    .where(eq(schema.canvasNodes.projectId, projectId));
+  return rows.filter(
+    (r) => r.id !== excludeId && r.type !== "group" && !r.hidden,
+  );
+}
+
 export async function placeResult(
 db: Db,
 source: NodeRow,
@@ -127,15 +149,7 @@ genSize?: string | null,
 ): Promise<{ x: number; y: number; width: number; height: number}> {
 const anchor = (await getNodeRow(db, source.id)) ?? source;
 const place = resultPlacement(anchor, kind, genSize);
-const siblings = await db
-.select({
-x: schema.canvasNodes.x,
-y: schema.canvasNodes.y,
-width: schema.canvasNodes.width,
-height: schema.canvasNodes.height,
-})
-.from(schema.canvasNodes)
-.where(eq(schema.canvasNodes.projectId, anchor.projectId));
+const siblings = await loadObstacleRects(db, anchor.projectId, anchor.id);
 const spot = findFreeSpot(place.x, place.y, place.width, place.height, siblings);
 return { ...place, x: spot.x, y: spot.y };
 }
@@ -278,21 +292,7 @@ export async function fillResultIntoNode(
   let nextX = anchor.x;
   let nextY = anchor.y;
   if (place.width > anchor.width || place.height > anchor.height) {
-    const rows = await db
-      .select({
-        id: schema.canvasNodes.id,
-        type: schema.canvasNodes.type,
-        hidden: schema.canvasNodes.hidden,
-        x: schema.canvasNodes.x,
-        y: schema.canvasNodes.y,
-        width: schema.canvasNodes.width,
-        height: schema.canvasNodes.height,
-      })
-      .from(schema.canvasNodes)
-      .where(eq(schema.canvasNodes.projectId, anchor.projectId));
-    const siblings = rows.filter(
-      (r) => r.id !== anchor.id && r.type !== "group" && !r.hidden,
-    );
+    const siblings = await loadObstacleRects(db, anchor.projectId, anchor.id);
     const spot = findFreeSpot(anchor.x, anchor.y, place.width, place.height, siblings);
     nextX = spot.x;
     nextY = spot.y;
@@ -360,15 +360,7 @@ export async function forkSiblingForRegen(
   ) {
     return source;
   }
-  const siblings = await db
-    .select({
-      x: schema.canvasNodes.x,
-      y: schema.canvasNodes.y,
-      width: schema.canvasNodes.width,
-      height: schema.canvasNodes.height,
-    })
-    .from(schema.canvasNodes)
-    .where(eq(schema.canvasNodes.projectId, source.projectId));
+  const siblings = await loadObstacleRects(db, source.projectId, source.id);
   const stepY = source.height + 28;
   let chosenY = source.y + stepY;
   for (let row = 1; row <= 20; row += 1) {

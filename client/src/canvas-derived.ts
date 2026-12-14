@@ -26,6 +26,7 @@ export function nodePreviewTarget(node: CanvasNode): PreviewTarget {
     text: node.content || node.prompt || "",
     meta: `${NODE_TYPE_LABEL[node.type]} · ${Math.round(node.width)}×${Math.round(node.height)} · 状态 ${node.status}${node.genSize ? ` · 成品实测 ${node.genSize}` : ""}`,
     filePath: node.filePath,
+    nodeId: node.id,
   };
 }
 
@@ -39,6 +40,8 @@ export function assetPreviewTarget(asset: Asset): PreviewTarget {
     text: asset.content || asset.prompt || "",
     meta: `资产 · ${NODE_TYPE_LABEL[asset.kind]}${asset.tags.length ? ` · ${asset.tags.join(" · ")}` : ""}`,
     filePath: asset.filePath,
+    assetId: asset.id,
+    approved: asset.approved,
   };
 }
 

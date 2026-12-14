@@ -520,13 +520,13 @@ export function AgentDrawer({
   }, [open, configOpen, onClose]);
 
   useEffect(() => {
-    if (!listRef.current) return;
+    if (!open || !listRef.current) return;
     requestAnimationFrame(() => {
       if (listRef.current) {
         listRef.current.scrollTop = listRef.current.scrollHeight;
       }
     });
-  }, [messages, busy, confirmRegenMsgId]);
+  }, [open, messages, busy, confirmRegenMsgId]);
 
   const profileDisplayName = useCallback((p: MaskedAgentProfile) => {
     if (p.provider === "muse") return p.name;
@@ -792,20 +792,33 @@ export function AgentDrawer({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const attachedNodeIds = new Set(
+      currentAttached.filter((r) => r.source === "node").map((r) => r.id),
+    );
+    const seqMatchedNodes = Array.from(
+      new Set(Array.from(text.matchAll(/#(\d+)/g), (m) => Number(m[1]))),
+    )
+      .map((seq) => nodes.find((n) => n.seq === seq))
+      .filter((n): n is CanvasNode => Boolean(n) && !attachedNodeIds.has(n!.id));
+
     const apiMessages = nextHistory
       .filter((m) => !m.error)
       .map((m, idx, arr) => {
-        if (idx === arr.length - 1 && m.role === "user" && currentAttached.length > 0) {
-          const refsText = currentAttached
-            .map((ref) =>
+        if (idx === arr.length - 1 && m.role === "user" && (currentAttached.length > 0 || seqMatchedNodes.length > 0)) {
+          const refsLines = [
+            ...currentAttached.map((ref) =>
               ref.source === "node"
                 ? `- @${ref.title}${ref.seq != null ? ` #${ref.seq}` : ""} => 画布已有节点 nodeId=${ref.id}, type=${ref.kind}`
                 : `- @${ref.title}${ref.seq != null ? ` #${ref.seq}` : ""} => 项目资产库 assetId=${ref.id}, kind=${ref.kind}`,
-            )
-            .join("\n");
+            ),
+            ...seqMatchedNodes.map(
+              (n) =>
+                `- #${n.seq} => 画布已有节点 nodeId=${n.id}, type=${n.type}, title="${n.title || "未命名"}"${n.prompt ? `, prompt="${n.prompt.slice(0, 240)}"` : ""}${n.content && !n.content.startsWith("/blobs/") ? `, content="${n.content.slice(0, 240)}"` : ""}`,
+            ),
+          ];
           return {
             role: m.role,
-            content: `${m.content}\n\n[已引用画布节点/资产映射：\n${refsText}\n]`,
+            content: `${m.content}\n\n[已引用画布节点/资产映射：\n${refsLines.join("\n")}\n]`,
           };
         }
         return { role: m.role, content: m.content };

@@ -20,7 +20,7 @@ import { AssetsTab } from "./AssetsTab";
 import { CanvasNodesTab } from "./CanvasNodesTab";
 import { PromptsTab } from "./PromptsTab";
 
-export type PanelTab = "canvas" | "assets" | "prompts";
+export type PanelTab = "canvas" | "assets" | "approved" | "prompts";
 
 export type SidePanelProps = {
   /** The project currently open on the canvas. The asset library is
@@ -89,9 +89,10 @@ export function SidePanel(props: SidePanelProps) {
       style={{ width: props.width }}
       aria-label="画布侧边面板"
     >
-      <div className="flex h-12 shrink-0 items-center gap-4 border-b border-[var(--border)] px-4">
+      <div className="flex h-12 shrink-0 items-center gap-3 border-b border-[var(--border)] px-3.5">
         <TabButton label="资产" active={tab === "assets"} onClick={() => setTab("assets")} />
         <TabButton label="画布" active={tab === "canvas"} onClick={() => setTab("canvas")} />
+        <TabButton label="过审资产" active={tab === "approved"} onClick={() => setTab("approved")} />
         <TabButton label="提示词库" active={tab === "prompts"} onClick={() => setTab("prompts")} />
         {props.onClose ? (
           <button
@@ -107,10 +108,11 @@ export function SidePanel(props: SidePanelProps) {
       <div className="mt-2 min-h-0 flex-1 overflow-hidden">
         {tab === "canvas" ? (
           <CanvasNodesTab {...props} />
-        ) : tab === "assets" ? (
+        ) : tab === "assets" || tab === "approved" ? (
           <AssetsTab
             projectId={props.projectId}
             nodes={props.nodes}
+            onlyApproved={tab === "approved"}
             onInsert={props.onInsertAsset}
             onPreviewAsset={props.onPreviewAsset}
             onHoverAsset={props.onHoverAsset}
@@ -145,7 +147,7 @@ function TabButton({
       type="button"
       onClick={onClick}
       aria-pressed={active}
-      className="relative pb-1.5 text-sm font-semibold transition-opacity"
+      className="relative whitespace-nowrap pb-1.5 text-sm font-semibold transition-opacity"
       style={{ opacity: active ? 1 : 0.45 }}
     >
       {label}

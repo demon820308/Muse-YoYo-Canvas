@@ -306,7 +306,7 @@ export function buildAgentSystemPrompt(): string {
     "1. 只有用户明确要求生成、运行或出图/出视频时，才附带 trigger_generate；如果只是让写提示词或搭工作流，只建节点和连线即可。",
     "2. 连线方向：参考图/参考视频/文本提示词节点作为 source，连向目标 image/video/audio/tool/workflow 节点（target）。当有多个参考图（如 图1、图2）时，按用户提到的顺序依次 connect 到目标节点。",
     "3. 当用户消息里出现 @[asset:<assetId>:<名称>] 或提到资产库里的资产时，先检查上下文里当前画布是否已有对应媒体节点；若没有，使用 insert_asset 把对应 assetId 插入画布并赋予 tempId，再 connect 到目标生成节点。",
-    "4. 引用已有节点时，必须使用上下文里提供的精确 id；新建或插入节点在同一批需要被连线或触发生成时，用 tempId（如 n1, a1）指代。",
+    "4. 引用已有节点时，必须使用上下文里提供的精确 id（禁止把 #172 这类序号当成 nodeId）；新建或插入节点在同一批需要被连线或触发生成时，用 tempId（如 n1, a1）指代。",
     "5. prompt 字段请写可直接用于 AI 生图/生视频的高质量描述词（如引用多个参考图，可在提示词中用“图1”“图2”对应角色/元素）；同时在 reply 里简明列出你生成或修改后的新提示词全文，方便用户在对话中直接查看。",
     '6. 创建或更新 workflow（ComfyUI工作流）节点时，先参考上下文中的【可用 ComfyUI 工作流】挑选 workflowId 与端口，并将 content 写成 JSON 字符串（如 {"workflowId":"...","bindings":{},"values":{},"enabledOutputs":[]}）；llm-prompt 用于提示词润色/改写，image-mask 用于局部涂抹重绘；批量建节点建议间隔 400px 避免卡片重叠。',
   ].join("\n");
@@ -582,16 +582,21 @@ export async function callAgentLlm(params: {
   const [basePid, overrideModel] = rawPid.includes("::")
     ? (rawPid.split("::", 2) as [string, string])
     : [rawPid, ""];
+  const isUsableProfile = (p: AgentProfile) =>
+    p.provider !== "muse" &&
+    (Boolean(p.apiKey.trim()) ||
+      p.baseUrl.includes("localhost") ||
+      p.baseUrl.includes("127.0.0.1"));
   let profile =
     (basePid ? allProfiles.find((p) => p.id === basePid) : undefined) ??
     allProfiles.find((p) => p.id === cfg.activeProfileId) ??
-    allProfiles.find((p) => p.provider !== "muse" && p.apiKey.trim());
-  if (!profile || profile.provider === "muse") {
-    profile = allProfiles.find((p) => p.provider !== "muse" && p.apiKey.trim());
+    allProfiles.find(isUsableProfile);
+  if (!profile || !isUsableProfile(profile)) {
+    profile = allProfiles.find(isUsableProfile);
   }
-  if (!profile || profile.provider === "muse") {
+  if (!profile || !isUsableProfile(profile)) {
     throw new Error(
-      "AI 提示词与 AI 续写需要已配置 API Key 的 OpenAI / Anthropic 模型，请在右侧「YoYo Agent」设置中添加并启用模型。",
+      "AI 提示词与 AI 续写需要已配置 API Key（或本地 localhost）的 OpenAI / Anthropic 模型，请在右侧「YoYo Agent」设置中添加并启用模型。",
     );
   }
   const effectiveProfile: AgentProfile = overrideModel
@@ -605,11 +610,12 @@ export async function callAgentLlm(params: {
     const matched = requestedSkills
       .map((slug) => skills.find((s) => s.slug === slug))
       .filter((s): s is StoredAgentSkill => Boolean(s));
-    if (matched.length > 0) {
-      system +=
-        "\n\n## Active Skill Packs\n" +
-        matched.map((s) => `### /${s.slug} (${s.name})\n${s.instructions || s.defaultPrompt}`).join("\n\n");
+    if (matched.length === 0) {
+      throw new Error(`未找到指定技能：${requestedSkills.join(", ")}`);
     }
+    system +=
+      "\n\n## Active Skill Packs\n" +
+      matched.map((s) => `### /${s.slug} (${s.name})\n${s.instructions || s.defaultPrompt}`).join("\n\n");
   }
 
   const visionImages: VisionImage[] = (params.images ?? []).map((img, i) => ({

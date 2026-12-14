@@ -147,3 +147,36 @@ export function computeFitViewViewport(
     y: pad - minY * zoom + (height - pad * 2 - (maxY - minY) * zoom) / 2,
   };
 }
+
+export type EdgeRect = { left: number; right: number; top: number; bottom: number };
+
+/** 拖线靠近画布边缘时计算视口自动平移速度（屏幕 px/s）。 */
+export function computeEdgeAutoPanVelocity(
+  clientX: number,
+  clientY: number,
+  rect: EdgeRect,
+  margin = 48,
+  maxSpeed = 720,
+): { vx: number; vy: number } {
+  if (rect.right <= rect.left || rect.bottom <= rect.top || margin <= 0) {
+    return { vx: 0, vy: 0 };
+  }
+  const effMarginX = Math.min(margin, (rect.right - rect.left) / 3);
+  const effMarginY = Math.min(margin, (rect.bottom - rect.top) / 3);
+  const axis = (pos: number, min: number, max: number, m: number) => {
+    if (m <= 0) return 0;
+    if (pos < min + m) {
+      const r = Math.min(1, Math.max(0, (min + m - pos) / m));
+      return r * r * maxSpeed;
+    }
+    if (pos > max - m) {
+      const r = Math.min(1, Math.max(0, (pos - (max - m)) / m));
+      return -r * r * maxSpeed;
+    }
+    return 0;
+  };
+  return {
+    vx: axis(clientX, rect.left, rect.right, effMarginX),
+    vy: axis(clientY, rect.top, rect.bottom, effMarginY),
+  };
+}

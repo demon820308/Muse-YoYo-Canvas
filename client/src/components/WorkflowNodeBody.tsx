@@ -12,7 +12,9 @@ import {
   loadRememberedOutputs,
   loadWorkflowUsage,
   matchesPortKind,
+  numericInputMin,
   numericInputStep,
+  numericInputValue,
   parseWorkflowContent,
   portKeyOf,
   recordWorkflowUsage,
@@ -592,9 +594,9 @@ export function WorkflowNodeBody({
                             <input
                               type="number"
                               step={numericInputStep(port)}
-                              min={port.min}
+                              min={numericInputMin(port)}
                               max={port.max}
-                              value={val !== undefined ? String(val) : ""}
+                              value={numericInputValue(port, val)}
                               placeholder={
                                 port.role === "seed"
                                   ? lastSeed != null
@@ -611,6 +613,24 @@ export function WorkflowNodeBody({
                                 }
                                 const nextValues = { ...(cfg.values ?? {}), [pk]: e.target.value };
                                 saveCfg({ ...cfg, values: nextValues });
+                              }}
+                              onBlur={(e) => {
+                                const raw = e.target.value.trim();
+                                if (port.role !== "seed" && raw === "") {
+                                  const nextValues = { ...(cfg.values ?? {}) };
+                                  delete nextValues[pk];
+                                  delete nextValues[port.name];
+                                  saveCfg({ ...cfg, values: nextValues });
+                                  return;
+                                }
+                                if (port.role === "duration") {
+                                  const n = Number(raw);
+                                  const minVal = numericInputMin(port) ?? 0;
+                                  if (Number.isFinite(n) && n < minVal) {
+                                    const nextValues = { ...(cfg.values ?? {}), [pk]: String(minVal) };
+                                    saveCfg({ ...cfg, values: nextValues });
+                                  }
+                                }
                               }}
                               className="w-full rounded border border-[var(--border)] bg-[var(--surface)] px-1 py-0.5 text-[11px] text-[var(--text)]"
                             />

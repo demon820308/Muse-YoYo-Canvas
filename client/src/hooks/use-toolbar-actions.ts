@@ -49,7 +49,7 @@ export function useToolbarActions(opts: {
   openNodePreview: (node: CanvasNode) => void;
   runTool: (node: CanvasNode) => Promise<void>;
   runGeneration: (node: CanvasNode) => Promise<void>;
-  saveAsAssetMutate: (node: CanvasNode) => void;
+  approveNodeMutate: (node: CanvasNode) => void;
   beginRunFeedback: (nodeId: string, label: string) => void;
   settleRunFeedback: (nodeId: string, status: "done" | "failed") => void;
 }) {
@@ -81,7 +81,7 @@ export function useToolbarActions(opts: {
     openNodePreview,
     runTool,
     runGeneration,
-    saveAsAssetMutate,
+    approveNodeMutate,
     beginRunFeedback,
     settleRunFeedback,
   } = opts;
@@ -116,7 +116,7 @@ export function useToolbarActions(opts: {
       if (isToolNodeType(node.type)) void runTool(node);
       else void runGeneration(node);
     },
-    onSaveAsset: (node) => saveAsAssetMutate(node),
+    onApproveAsset: (node) => approveNodeMutate(node),
     onDownload: (node) => {
       void (async () => {
         const url = node.mediaUrl;

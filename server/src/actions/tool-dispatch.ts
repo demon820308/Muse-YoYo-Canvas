@@ -378,7 +378,7 @@ async function runPromptReverseTool(
   outDir: string,
   tag: string,
 ): Promise<GenDispatch> {
-  const images = inputs.filter((r) => r.type === "image");
+  const images = inputs.filter((r) => r.type === "image" || r.type === "image-mask");
   if (images.length === 0) {
     return toolFail(
       db,
@@ -538,6 +538,7 @@ async function runPromptReverseTool(
         },
       ],
       profileId: llmProfileId,
+      timeoutMs: 180_000,
     });
     await attachResultNode(db, node, {
       type: "text",
@@ -709,10 +710,11 @@ export function injectNoDialogue(text: string, isH3 = false): string {
   if (!base) return "";
   if (NO_DIALOGUE_PRESENT_RE.test(base)) return base;
   if (isH3 || H3_SOUNDSCAPE_RE.test(base)) {
-    return base.replace(
-      H3_SOUNDSCAPE_RE,
-      "$1 No dialogue, no spoken voice, characters remain completely silent.",
-    );
+    return base.replace(H3_SOUNDSCAPE_RE, (_m, seg: string) => {
+      const trimmed = seg.trimEnd();
+      const sep = /[.!?。！？]$/.test(trimmed) ? "" : ".";
+      return `${trimmed}${sep} No dialogue, no spoken voice, characters remain silent.`;
+    });
   }
   return `${base}, no dialogue, no spoken voice, characters remain silent`;
 }
@@ -737,6 +739,20 @@ export function buildVideoRelayPrompt(
     return `紧接参考图（原视频尾帧）画面自然续接：${user}。保持人物外观、画风、光影与场景连贯一致${audioSuffix}${silentSuffix}。`;
   }
   return `紧接参考图（原视频尾帧）的画面构图、人物外观、光影色调与场景，顺畅自然地延续当前状态并继续演绎后续细微动作与镜头运动，保持画面连贯、节奏自然，不要重复前段已完成的动作，也不要突兀跳切${audioSuffix}${silentSuffix}。`;
+}
+
+async function collectVideoSourcePrompt(db: Db, video: NodeRow): Promise<string> {
+  const direct = (video.prompt || "").trim();
+  if (direct) return direct;
+  const ups = await collectInputs(db, video);
+  const parts: string[] = [];
+  for (const u of ups) {
+    if (u.type === "text" || u.type === "sticky-note" || u.type === "config") {
+      const txt = (u.prompt || u.content || "").trim();
+      if (txt) parts.push(txt);
+    }
+  }
+  return parts.join("\n").trim();
 }
 
 /** 视频接力分支：支持 AI 看尾帧续写提示词（relayAction="ai-prompt"）或抽取尾帧走 Muse 视频生成。*/
@@ -778,6 +794,8 @@ async function runVideoRelayTool(
     .filter(Boolean)
     .join("\n");
 
+  const prevPrompt = await collectVideoSourcePrompt(db, video);
+
   if (options.relayAction === "ai-prompt") {
     const h3Format = options.h3Format ?? relayCfg.h3Format;
     const noDialogue = options.noDialogue ?? relayCfg.noDialogue;
@@ -792,7 +810,6 @@ async function runVideoRelayTool(
       ? `你是严格遵循 MiniMax H3 提示词规范的 AI 视频续写专家。请仔细观察提供的原视频尾帧图片（作为下一段 I2VA 视频的首帧参考），结合前段视频提示词与用户续接方向，严格按照 Active Skill Packs 中 minimax-h3 的 I2VA 格式编写下一段续接提示词。要求：包含首帧对齐指令与 integrated_multimodal_description、overall_soundscape、non_diegetic_music 三个字段（英文描述，保留原语言台词/歌词）；${silentRule}紧接尾帧当前姿态、光影、人物外观与场景继续推进后续动作与运镜，不要重复前段已完成的动作；只输出最终 H3 提示词正文，不要任何解释或多余寒暄。`
       : `你是专业的 AI 视频续写提示词专家。请仔细观察提供的原视频尾帧图片，结合前段视频提示词与用户续接方向，编写一段可直接用于图生视频（I2V）模型的下一段续接提示词。要求：紧接尾帧画面当前姿态、光影、人物外观与场景继续推进后续动作与运镜；不要重复前段已经完成的动作；${silentRule}只输出最终提示词正文，不要任何解释或多余寒暄。`;
     const parts = ["请根据这张原视频尾帧编写下一段视频的续接提示词。"];
-    const prevPrompt = (video.prompt || video.content || "").trim();
     if (prevPrompt) parts.push(`前段视频提示词：\n${prevPrompt}`);
     if (ownPrompt) parts.push(`用户续接方向 / 参考文本：\n${ownPrompt}`);
     const userText = parts.join("\n\n");
@@ -826,6 +843,7 @@ async function runVideoRelayTool(
       ],
       profileId: llmProfileId || null,
       skillNames: h3Format ? ["minimax-h3"] : [],
+      timeoutMs: 180_000,
     });
     const nextCfg = { ...relayCfg, wrapPrompt: false };
     await db
@@ -845,7 +863,7 @@ async function runVideoRelayTool(
   const context = await buildGenerationContext(db, node, ownPrompt);
   const relayPrompt = buildVideoRelayPrompt(
     context.prompt,
-    video.prompt || video.content || "",
+    prevPrompt,
     relayCfg.wrapPrompt,
     relayCfg.noDialogue,
   );
@@ -910,7 +928,7 @@ async function runLlmPromptTool(
   const llmTexts: string[] = [];
 
   for (const inp of inputs) {
-    if (inp.type === "image" || inp.type === "image-mask") {
+    if ((inp.type === "image" || inp.type === "image-mask") && llmImages.length < 4) {
       const resolved = await resolveUsableFile(ctx, db, project, inp);
       if (resolved) {
         const f = await ctx.executePrivileged(Contracts.readMediaFile, {
@@ -922,7 +940,7 @@ async function runLlmPromptTool(
           base64: f.dataBase64,
         });
       }
-    } else if (inp.type === "video") {
+    } else if (inp.type === "video" && llmImages.length < 4) {
       const resolved = await resolveUsableFile(ctx, db, project, inp);
       if (resolved) {
         try {
@@ -967,18 +985,37 @@ async function runLlmPromptTool(
         ? "reverse"
         : "expand";
   const threeViewPreset = cfg.threeViewPreset === "ghost" ? "ghost" : "normal";
-  const activeInstruction = (
+  let activeInstruction = (
     (cfg.prompts && typeof cfg.prompts === "object" ? cfg.prompts[mode] : undefined) ??
     node.prompt ??
     ""
   ).trim();
+  if (mode === "three-view" && !activeInstruction) {
+    activeInstruction =
+      threeViewPreset === "ghost"
+        ? "请根据参考图或设定生成幽灵人台（无头）三视图角色设定卡，固定 16:9"
+        : "请根据参考图或设定生成正常三视图角色设定卡，固定 16:9";
+  }
+  if (llmImages.length === 0 && llmTexts.length === 0 && !activeInstruction) {
+    return await toolFail(db, node.id, "请先连入图片/文本节点，或在卡片内填写提示词指令");
+  }
   const skillNames = Array.isArray(cfg.skillNames) ? cfg.skillNames.filter(Boolean) : [];
 
   const threeViewPrompts: Record<"normal" | "ghost", string> = {
     normal:
-      "你是严格遵循 yoyo-lira 写实角色设定规范的 AI 提示词专家。请根据输入参考图及用户要求，用流畅自然的中文散文（1000 汉字以内，纯正向描述、禁止使用否定词堆砌或手绘/原画/设定集等插画词）编写【正常三视图 · 16:9 写实角色设定卡】中文提示词，同一张无分割线平坦中性灰棚拍背景上横向并排展示：左侧特写头像面板、中间正面全身面板、右侧背面全身面板，锁定同一人物身份与服装材质，只输出最终中文提示词正文。",
+      "你是严格遵循 yoyo-lira 写实角色设定规范的 AI 提示词专家。请根据输入参考图及用户要求，用流畅自然的中文散文（1000 汉字以内，纯正向描述、禁止使用否定词堆砌或手绘/原画/设定集等插画词）编写【正常三视图 · 16:9 写实角色设定卡】中文提示词，严格包含以下结构：\n" +
+      "1) 整体构图：画面比例固定为 16:9 横版，在同一张无分割线、无边框的平坦中性灰棚拍背景与同一地面上，从左到右横向并排展示同一位真实人物的三联写实棚拍照片；\n" +
+      "2) 左侧特写头像面板：证件照式构图，头部端正水平、正对镜头、视线平视、头发静止对称、中性表情；\n" +
+      "3) 中间正面全身面板：人物站姿端正、正对镜头、双臂自然垂放体侧，完整呈现身材比例与从领口到鞋履的全套服装；\n" +
+      "4) 右侧背面全身面板：正背对镜头站立，清晰记录背面发型与服装背部结构；\n" +
+      "5) 在三联中重复锁定同一人物身份锚点与完全一致的服装材质细节，采用侧向主光、60/30/10 色彩比例分配与一条简洁的摄影技术参数描述；只输出最终中文提示词正文，不要多余寒暄。",
     ghost:
-      "你是严格遵循 yoyo-lira-nohead（幽灵人台 / 无头三视图变体）规范的 AI 提示词专家。请根据输入参考图及用户要求，用流畅自然的中文散文（1000 汉字以内，纯正向描述）编写【幽灵人台（无头）三视图 · 16:9 写实角色设定卡】中文提示词：左侧特写头像面板、中间正面全身面板为无头无脖子的隐形穿着者幽灵人台撑起同款服装、右侧背面全身面板保留头部记录背面发型与服装背部，只输出最终中文提示词正文。",
+      "你是严格遵循 yoyo-lira-nohead（幽灵人台 / 无头三视图变体）规范的 AI 提示词专家。请根据输入参考图及用户要求，用流畅自然的中文散文（1000 汉字以内，不要使用负面标签堆砌，也不要使用手绘/原画/设定集等插画词）编写【幽灵人台（无头）三视图 · 16:9 写实角色设定卡】中文提示词，必须严格包含以下三联结构与核心描述：\n" +
+      "1) 整体构图：画面比例固定为 16:9 横版，在同一张无分割线、无边框的平坦中性灰棚拍背景与同一地面上，从左到右横向并排展示三联写实棚拍照片，三个面板分工承载身份；\n" +
+      "2) 左侧特写头像面板（全图唯一可读的人脸）：头部端正水平、正对镜头、视线平视、头发静止对称、中性表情；\n" +
+      "3) 中间正面全身面板（幽灵人台 / 隐形穿着者，最关键）：必须明确写出中间正面全身展示的是由隐形穿着者撑起的同款服装（如同电商幽灵人台棚拍），具有自然的肩宽与肩斜轮廓、正面直立、双臂自然垂放体侧、约占面板高度四分之三；该面板中完全没有头、没有脖子、没有头发，肩膀上方直接留白为平坦中性灰背景，领口或连帽保持穿着时的空置立体形态且内部呈柔和阴影，仅承载身材比例、轮廓与从领口到鞋履的全套服装；\n" +
+      "4) 右侧背面全身面板：保留头部以正背面视角完整记录背面发型与服装背部结构（不露脸）；\n" +
+      "5) 在三联中保持服装材质、结构与细节完全一致，使用侧向主光、60/30/10 色彩比例与一条简洁的摄影技术参数描述；只输出最终中文提示词正文，不要多余寒暄。",
   };
 
   const sysPrompts: Record<string, string> = {
@@ -1014,6 +1051,7 @@ async function runLlmPromptTool(
     images: llmImages,
     profileId: cfg.profileId || null,
     skillNames: mode === "three-view" ? [] : skillNames,
+    timeoutMs: 180_000,
   });
 
   const segments = resultText

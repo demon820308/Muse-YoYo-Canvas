@@ -14,6 +14,7 @@ import { computeWorkflowImageSlotBadges, type WorkflowSummary } from "./workflow
 const NO_INPUTS: CanvasNode[] = [];
 
 export function CanvasStage(props: {
+  projectId: string;
   viewport: Viewport;
   renderEdges: CanvasEdge[];
   renderNodes: CanvasNode[];
@@ -61,8 +62,10 @@ export function CanvasStage(props: {
   onMergeVideos: () => void;
   onMergeRelayVideos?: (videos: CanvasNode[]) => void;
   onExportVideos: () => void;
+  onApproveSelection?: () => void;
 }) {
   const {
+    projectId,
     viewport,
     renderEdges,
     renderNodes,
@@ -124,6 +127,19 @@ export function CanvasStage(props: {
     inputsByNodeId,
     (wfData?.workflows ?? []) as WorkflowSummary[],
   );
+
+  const { data: assetsData } = useQuery({
+    queryKey: ["assets", projectId],
+    queryFn: () => api.listAssets({ projectId }),
+    enabled: Boolean(projectId),
+  });
+  const approvedNodeIds = new Set<string>();
+  const approvedBlobKeys = new Set<string>();
+  for (const a of assetsData?.assets ?? []) {
+    if (!a.approved) continue;
+    if (a.sourceNodeId) approvedNodeIds.add(a.sourceNodeId);
+    if (a.mediaBlobKey) approvedBlobKeys.add(a.mediaBlobKey);
+  }
 
   return (
     <>
@@ -245,6 +261,10 @@ export function CanvasStage(props: {
               hasWorkflowOutput={relayToWorkflowIds.has(node.id)}
               downstreamVideo={relayDownstreamVideoById.get(node.id) ?? null}
               workflowSlotBadge={imageSlotBadges.get(node.id)}
+              approved={
+                approvedNodeIds.has(node.id) ||
+                Boolean(node.mediaBlobKey && approvedBlobKeys.has(node.mediaBlobKey))
+              }
               showMediaInfo={showMediaInfo}
               onLiveResize={handleLiveResize}
               onResizeCommit={scheduleSave}
@@ -284,10 +304,12 @@ export function CanvasStage(props: {
           canUngroup={multiCanUngroup}
           canMergeVideos={multiCanMergeVideos}
           canExportVideos={multiCanExportVideos}
+          canApprove={Boolean(props.onApproveSelection)}
           onGroup={groupSelection}
           onUngroup={ungroupSelection}
           onMergeVideos={onMergeVideos}
           onExportVideos={onExportVideos}
+          onApprove={props.onApproveSelection}
         />
       ) : null}
       {!hasAnyNodes ? (

@@ -1,4 +1,5 @@
 import {
+  IconCheck,
   IconDownload,
   IconGroup,
   IconUngroup,
@@ -15,10 +16,12 @@ export function SelectionToolbar({
   canUngroup,
   canMergeVideos,
   canExportVideos,
+  canApprove,
   onGroup,
   onUngroup,
   onMergeVideos,
   onExportVideos,
+  onApprove,
 }: {
   bounds: { left: number; top: number; right: number; bottom: number };
   viewport: { x: number; y: number; zoom: number };
@@ -26,12 +29,14 @@ export function SelectionToolbar({
   canUngroup: boolean;
   canMergeVideos?: boolean;
   canExportVideos?: boolean;
+  canApprove?: boolean;
   onGroup: () => void;
   onUngroup: () => void;
   onMergeVideos?: () => void;
   onExportVideos?: () => void;
+  onApprove?: () => void;
 }) {
-  if (!canGroup && !canUngroup && !canMergeVideos && !canExportVideos) return null;
+  if (!canGroup && !canUngroup && !canMergeVideos && !canExportVideos && !canApprove) return null;
   const VideoIcon = NODE_TYPE_ICON.video!;
   const pad = 14;
   const left = viewport.x + bounds.left * viewport.zoom - pad;
@@ -84,6 +89,16 @@ export function SelectionToolbar({
           label="导出视频"
           icon={<IconDownload size={16} />}
           onClick={onExportVideos}
+          showLabel
+        />
+      ) : null}
+      {canApprove && onApprove ? (
+        <ToolbarAction
+          id="approve-assets"
+          title="把所选节点标记为过审资产"
+          label="过审"
+          icon={<IconCheck size={16} />}
+          onClick={onApprove}
           showLabel
         />
       ) : null}

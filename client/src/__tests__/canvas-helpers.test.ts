@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  computeEdgeAutoPanVelocity,
   computeFitViewViewport,
   computePinchViewport,
   computeWheelZoomViewport,
@@ -49,6 +50,17 @@ describe("gesture-math", () => {
     expect(computeFitViewViewport([], 800, 600)).toEqual({ x: 0, y: 0, zoom: 1 });
     const z = computeZoomToCenter({ x: 0, y: 0, zoom: 1 }, 800, 600, 2);
     expect(z).toEqual({ zoom: 2, x: -400, y: -300 });
+  });
+
+  test("拖线边缘自动平移速度：中心为 0，近边渐进，出界钳制到最大速度", () => {
+    const rect = { left: 100, right: 900, top: 50, bottom: 650 };
+    expect(computeEdgeAutoPanVelocity(500, 350, rect, 48, 720)).toEqual({ vx: 0, vy: 0 });
+    expect(computeEdgeAutoPanVelocity(148, 50 + 48, rect, 48, 720)).toEqual({ vx: 0, vy: 0 });
+    const mid = computeEdgeAutoPanVelocity(124, 350, rect, 48, 720);
+    expect(mid.vx).toBeCloseTo(180, 6);
+    expect(mid.vy).toBe(0);
+    expect(computeEdgeAutoPanVelocity(50, 700, rect, 48, 720)).toEqual({ vx: 720, vy: -720 });
+    expect(computeEdgeAutoPanVelocity(100, 100, { left: 100, right: 100, top: 100, bottom: 200 })).toEqual({ vx: 0, vy: 0 });
   });
 });
 

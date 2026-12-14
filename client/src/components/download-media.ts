@@ -35,27 +35,21 @@ const EXT_BY_MIME: Record<string, string> = {
   "audio/mpeg": "mp3",
   "audio/wav": "wav",
   "audio/ogg": "ogg",
+  "text/plain": "txt",
 };
 
 function fileNameFor(title: string, blobType: string): string {
-  const ext = EXT_BY_MIME[blobType] ?? "bin";
+  const mime = blobType.split(";")[0]?.trim() ?? "";
+  const ext = EXT_BY_MIME[mime] ?? "bin";
   const base =
     (title || "media").replace(/[\\/:*?"<>|]/g, "_").trim() || "media";
   return /\.[a-z0-9]{2,5}$/i.test(base) ? base : `${base}.${ext}`;
 }
 
-export async function downloadMediaFile(
-  mediaUrl: string,
+async function saveBlobAsFile(
+  blob: Blob,
   title: string,
 ): Promise<MediaDownloadResult> {
-  let blob: Blob;
-  try {
-    const res = await fetch(mediaUrl);
-    if (!res.ok) return "failed";
-    blob = await res.blob();
-  } catch {
-    return "failed";
-  }
   const fileName = fileNameFor(title, blob.type);
 
   if (
@@ -92,4 +86,150 @@ export async function downloadMediaFile(
   } catch {
     return "failed";
   }
+}
+
+export async function downloadMediaFile(
+  mediaUrl: string,
+  title: string,
+): Promise<MediaDownloadResult> {
+  let blob: Blob;
+  try {
+    const res = await fetch(mediaUrl);
+    if (!res.ok) return "failed";
+    blob = await res.blob();
+  } catch {
+    return "failed";
+  }
+  return saveBlobAsFile(blob, title);
+}
+
+export function downloadTextFile(
+  text: string,
+  title: string,
+): Promise<MediaDownloadResult> {
+  return saveBlobAsFile(
+    new Blob([text], { type: "text/plain;charset=utf-8" }),
+    title,
+  );
+}
+
+type DirectoryHandleLike = {
+  name: string;
+  getFileHandle: (
+    name: string,
+    opts?: { create?: boolean },
+  ) => Promise<{
+    createWritable: () => Promise<{
+      write: (data: Blob) => Promise<void>;
+      close: () => Promise<void>;
+    }>;
+  }>;
+};
+
+export type ExportBatchItem = {
+  title: string;
+  mediaUrl?: string | null;
+  text?: string | null;
+};
+
+export type ExportBatchResult = {
+  ok: number;
+  skipped: number;
+  cancelled: boolean;
+  directoryName: string | null;
+};
+
+function uniqueFileName(fileName: string, usedLower: Set<string>): string {
+  if (!usedLower.has(fileName.toLowerCase())) {
+    usedLower.add(fileName.toLowerCase());
+    return fileName;
+  }
+  const dot = fileName.lastIndexOf(".");
+  const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
+  const ext = dot > 0 ? fileName.slice(dot) : "";
+  let idx = 1;
+  while (usedLower.has(`${stem} (${idx})${ext}`.toLowerCase())) {
+    idx += 1;
+  }
+  const candidate = `${stem} (${idx})${ext}`;
+  usedLower.add(candidate.toLowerCase());
+  return candidate;
+}
+
+export async function exportAssetsBatch(
+  items: ExportBatchItem[],
+): Promise<ExportBatchResult> {
+  let dirHandle: DirectoryHandleLike | null = null;
+  const picker =
+    typeof window !== "undefined"
+      ? (window as unknown as {
+          showDirectoryPicker?: (opts?: {
+            mode?: "read" | "readwrite";
+          }) => Promise<DirectoryHandleLike>;
+        }).showDirectoryPicker
+      : undefined;
+
+  if (typeof picker === "function") {
+    try {
+      dirHandle = await picker({ mode: "readwrite" });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") {
+        return { ok: 0, skipped: 0, cancelled: true, directoryName: null };
+      }
+      // Fall back to standard browser downloads if picker is blocked (e.g. iframe).
+      dirHandle = null;
+    }
+  }
+
+  let ok = 0;
+  let skipped = 0;
+  const usedLower = new Set<string>();
+
+  for (const item of items) {
+    let blob: Blob | null = null;
+    if (item.mediaUrl) {
+      try {
+        const res = await fetch(item.mediaUrl);
+        if (res.ok) blob = await res.blob();
+      } catch {
+        blob = null;
+      }
+    } else if (item.text) {
+      blob = new Blob([item.text], { type: "text/plain;charset=utf-8" });
+    }
+
+    if (!blob) {
+      skipped += 1;
+      continue;
+    }
+
+    if (dirHandle) {
+      try {
+        const fileName = uniqueFileName(
+          fileNameFor(item.title, blob.type),
+          usedLower,
+        );
+        const fh = await dirHandle.getFileHandle(fileName, { create: true });
+        const writable = await fh.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        ok += 1;
+        continue;
+      } catch {
+        skipped += 1;
+        continue;
+      }
+    }
+
+    const r = await saveBlobAsFile(blob, item.title);
+    if (r === "downloaded" || r === "shared") ok += 1;
+    else skipped += 1;
+  }
+
+  return {
+    ok,
+    skipped,
+    cancelled: false,
+    directoryName: dirHandle?.name ?? null,
+  };
 }
