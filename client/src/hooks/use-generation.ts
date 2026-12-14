@@ -247,10 +247,17 @@ const refreshGraphFromServer = useCallback(async () => {
     // each node that just appeared from the server while a run is
     // in flight or has just settled.
     const freshNodes = data.nodes.filter((sn) => !localById.has(sn.id));
-    if (
-      freshNodes.length > 0 &&
-      Object.values(runFeedbackRef.current).some((e) => e.activeKey || e.flash)
-    ) {
+    const hadActiveOrSettledRun =
+      Object.values(runFeedbackRef.current).some((e) => e.activeKey || e.flash) ||
+      data.nodes.some((sn) => {
+        const local = localById.get(sn.id);
+        return (
+          local &&
+          (local.genStatus === "queued" || local.genStatus === "working") &&
+          sn.genStatus === "done"
+        );
+      });
+    if (freshNodes.length > 0 && hadActiveOrSettledRun) {
       for (const sn of freshNodes) {
         setFlashId(sn.id);
         window.setTimeout(
@@ -295,7 +302,9 @@ const runGeneration = useCallback(
       const res =
         node.type === "workflow"
           ? await api.runWorkflowNode({ projectId: pid, nodeId: node.id })
-          : node.type === "config"
+          : node.type === "tela"
+            ? await api.runTelaNode({ projectId: pid, nodeId: node.id })
+            : node.type === "config"
             ? await api.runConfigNode({
                 projectId: pid,
                 nodeId: node.id,

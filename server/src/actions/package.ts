@@ -103,6 +103,7 @@ export const PackageActions = {
           fontSize: n.fontSize,
           genStatus: n.genStatus,
           genError: n.genError,
+          genElapsedMs: n.genElapsedMs,
           genRatio: n.genRatio,
           genSize: n.genSize,
           genDuration: n.genDuration,
@@ -221,6 +222,7 @@ export const PackageActions = {
           fontSize: number | null;
           genStatus: string;
           genError: string | null;
+          genElapsedMs?: number | null;
           genRatio: string | null;
           genSize: string | null;
           genDuration: number | null;
@@ -426,6 +428,7 @@ export const PackageActions = {
               ? `导入缺失：${missingReason}`
               : (pn.genError ?? null),
             genStartedAt: null,
+            genElapsedMs: pn.genElapsedMs ?? null,
             genRatio: pn.genRatio ?? null,
             genSize,
             genDuration: pn.genDuration ?? null,

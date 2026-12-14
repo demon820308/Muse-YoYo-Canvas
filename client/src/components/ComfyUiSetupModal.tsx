@@ -10,7 +10,7 @@ export type ComfyUiConfigPayload = {
     workflowsDir: string;
     defaultImageWorkflowId: string | null;
     defaultVideoWorkflowId: string | null;
-    nodeEngines: Record<string, "muse" | "comfyui">;
+    nodeEngines: Record<string, "muse" | "comfyui" | "tela">;
     recentUrls?: string[];
   };
   status: {

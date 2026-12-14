@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import type { ComfyUiConfigPayload } from "./ComfyUiSetupModal";
+import type { TelaConfigPayload } from "./TelaSetupModal";
 import { ChipPromptInput, referenceLabels } from "./ChipPromptInput";
 import { VideoDurationSelect } from "./VideoDurationSelect";
 import {
@@ -105,18 +106,34 @@ export function GenerationPanel({
     retry: false,
     enabled: mode === "image" || mode === "video",
   });
-  const activeEngine: "muse" | "comfyui" =
-    comfyCfg?.config?.enabled && comfyCfg.config.nodeEngines?.[node.id] === "comfyui"
+  const { data: telaCfg } = useQuery<TelaConfigPayload>({
+    queryKey: ["tela-config"],
+    queryFn: async () => {
+      const res = await fetch("/tela/config");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    staleTime: 15_000,
+    retry: false,
+    enabled: mode === "image" || mode === "video",
+  });
+  const activeLocalEngine = telaCfg?.config?.activeLocalEngine ?? "comfyui";
+  const savedNodeEngine = comfyCfg?.config?.nodeEngines?.[node.id] ?? "muse";
+  const activeEngine: "muse" | "comfyui" | "tela" =
+    savedNodeEngine === "comfyui" && comfyCfg?.config?.enabled
       ? "comfyui"
-      : "muse";
+      : savedNodeEngine === "tela" && telaCfg?.config?.enabled
+        ? "tela"
+        : "muse";
   const toggleNodeEngine = async () => {
-    const next = activeEngine === "comfyui" ? "muse" : "comfyui";
-    await fetch("/comfyui/node-engine", {
+    const next = activeEngine === "muse" ? activeLocalEngine : "muse";
+    await fetch("/tela/node-engine", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ nodeId: node.id, engine: next }),
     }).catch(() => {});
     await queryClient.invalidateQueries({ queryKey: ["comfyui-config"] });
+    await queryClient.invalidateQueries({ queryKey: ["tela-config"] });
   };
   const maskCandidateRef =
     mode === "image"
@@ -617,14 +634,20 @@ export function GenerationPanel({
             type="button"
             onClick={() => void toggleNodeEngine()}
             className={`flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-              activeEngine === "comfyui"
+              activeEngine !== "muse"
                 ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
                 : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
             }`}
-            title="点击切换生图/生视频引擎（Muse YoYo桥 / 本地 ComfyUI）"
-            aria-label={`当前引擎：${activeEngine === "comfyui" ? "ComfyUI" : "Muse 桥"}`}
+            title={`点击切换生图/生视频引擎（Muse YoYo桥 / ${activeLocalEngine === "tela" ? "Tela" : "ComfyUI"}）`}
+            aria-label={`当前引擎：${activeEngine === "comfyui" ? "ComfyUI" : activeEngine === "tela" ? "Tela" : "Muse 桥"}`}
           >
-            <span>{activeEngine === "comfyui" ? "ComfyUI" : "Muse 桥"}</span>
+            <span>
+              {activeEngine === "comfyui"
+                ? "ComfyUI"
+                : activeEngine === "tela"
+                  ? "Tela"
+                  : "Muse 桥"}
+            </span>
           </button>
         ) : null}
         <span className="flex-1" />

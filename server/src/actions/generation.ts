@@ -61,13 +61,14 @@
 
 import { cancelNodeBridgeJobs } from "./bridge-jobs";
 import { stopComfyNodeTask } from "./comfyui-workflows";
+import { getTelaQueueProgress, stopTelaNodeTask } from "./tela-jobs";
 import { getComfyProgress } from "../../../local/comfyui";
 import { defineAction, z, type Ctx } from "@hatch/space-sdk";
 import { Contracts } from "@space/privileged";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "../schema";
 import { nodeType, TOOL_TYPES, genStatusEnum, genKindEnum, okResponse, genResult, completeResult, type Db } from "./contracts";
-import { getNodeRow, getProjectRow, landMediaResult, recordMediaAsset, markFailed, markWorking, forkSiblingForRegen } from "./graph-helpers";
+import { computeGenElapsedMs, getNodeRow, getProjectRow, landMediaResult, recordMediaAsset, markFailed, markWorking, forkSiblingForRegen } from "./graph-helpers";
 import {
   genEngineSchema,
   inferGenerationEngine,
@@ -239,14 +240,16 @@ export const GenerationActions = {
       const fresh = (await getNodeRow(db, node.id)) ?? node;
       const result = await runToolDispatch(ctx, db, fresh, args.options ?? {});
       if (result.status === "done") {
+        const now = new Date();
         await db
           .update(schema.canvasNodes)
           .set({
             genStatus: "done",
             genError: null,
             genStartedAt: null,
+            genElapsedMs: computeGenElapsedMs(fresh, now),
             status: "success",
-            updatedAt: new Date(),
+            updatedAt: now,
           })
           .where(eq(schema.canvasNodes.id, node.id));
       }
@@ -339,7 +342,14 @@ export const GenerationActions = {
           const promptId = n.genTaskId?.startsWith("comfyui:")
             ? n.genTaskId.slice("comfyui:".length)
             : "";
-          const prog = promptId ? getComfyProgress(promptId) : null;
+          const telaJobId = n.genTaskId?.startsWith("tela:")
+            ? n.genTaskId.slice("tela:".length)
+            : "";
+          const prog = promptId
+            ? getComfyProgress(promptId)
+            : telaJobId
+              ? getTelaQueueProgress(telaJobId)
+              : null;
           return {
             projectId: n.projectId,
             projectName: names.get(n.projectId) ?? "",
@@ -571,6 +581,7 @@ export const GenerationActions = {
           .where(eq(schema.canvasNodes.id, node.id));
         await cancelNodeBridgeJobs(db, node.id);
         await stopComfyNodeTask(node);
+        await stopTelaNodeTask(node);
         ctx.invalidateQueries();
       }
       return { ok: true };

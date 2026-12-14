@@ -13,12 +13,14 @@ import type { ActionDefinition, Ctx } from "@hatch/space-sdk";
 import { Actions } from "../server/src/actions";
 import { ensureBridgeJobsTable } from "../server/src/actions/bridge-jobs";
 import { recoverComfyWorkflowsOnBoot } from "../server/src/actions/comfyui-workflows";
+import { recoverTelaJobsOnBoot } from "../server/src/actions/tela-jobs";
 import type { Db } from "../server/src/actions/contracts";
 import { resolveBlobForHttp } from "./blobs";
 import { handleAgent } from "./agent";
 import { handleBridge } from "./bridge";
 import { handleBridgeAdmin } from "./bridge-admin";
 import { handleComfyUi } from "./comfyui";
+import { handleTela } from "./tela";
 import { CLIENT_DIST, HOST, PORT } from "./config";
 import { createCtx } from "./ctx";
 import { openDb } from "./db";
@@ -34,6 +36,9 @@ await ensureBridgeJobsTable(db as unknown as Db);
 const ctx: Ctx = createCtx(db);
 void recoverComfyWorkflowsOnBoot(ctx, db as unknown as Db).catch((err) => {
   console.warn("[comfyui] 启动恢复任务失败：", err);
+});
+void recoverTelaJobsOnBoot(ctx, db as unknown as Db).catch((err) => {
+  console.warn("[tela] 启动恢复任务失败：", err);
 });
 
 const actionByName = Actions as unknown as Record<
@@ -150,6 +155,9 @@ const server = Bun.serve({
     }
     if (url.pathname.startsWith("/comfyui/")) {
       return handleComfyUi(req, url);
+    }
+    if (url.pathname.startsWith("/tela/")) {
+      return handleTela(req, url);
     }
     if (
       url.pathname === "/bridge-admin" ||

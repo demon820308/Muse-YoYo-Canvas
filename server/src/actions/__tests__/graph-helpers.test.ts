@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import type { NodeRow } from "../contracts";
 import {
+  computeGenElapsedMs,
   planEdgeDeletions,
   planNodeDeletions,
   resultPlacement,
@@ -33,6 +34,7 @@ function fakeNode(partial: Partial<NodeRow>): NodeRow {
     genStatus: "idle",
     genError: null,
     genStartedAt: null,
+    genElapsedMs: null,
     genRatio: null,
     genSize: null,
     genDuration: null,
@@ -179,5 +181,38 @@ describe("planEdgeDeletions", () => {
     expect(
       planEdgeDeletions(edges, new Set(["e3"]), new Set(["a", "b"]), undefined),
     ).toEqual(["e1", "e2"]);
+  });
+});
+
+describe("computeGenElapsedMs", () => {
+  test("优先使用 genStartedAt 计算耗时毫秒数", () => {
+    const start = new Date("2026-12-14T10:00:00.000Z");
+    const end = new Date("2026-12-14T10:00:12.450Z");
+    expect(
+      computeGenElapsedMs(
+        { genStartedAt: start, genStatus: "working", updatedAt: new Date("2026-12-14T09:59:50.000Z") },
+        end,
+      ),
+    ).toBe(12450);
+  });
+
+  test("queued/working 且无 genStartedAt 时回退到 updatedAt", () => {
+    const updated = new Date("2026-12-14T10:00:00.000Z");
+    const end = new Date("2026-12-14T10:00:03.200Z");
+    expect(
+      computeGenElapsedMs(
+        { genStartedAt: null, genStatus: "queued", updatedAt: updated },
+        end,
+      ),
+    ).toBe(3200);
+  });
+
+  test("idle 状态且无 genStartedAt 时返回 null", () => {
+    expect(
+      computeGenElapsedMs(
+        { genStartedAt: null, genStatus: "idle", updatedAt: new Date() },
+        new Date(),
+      ),
+    ).toBeNull();
   });
 });

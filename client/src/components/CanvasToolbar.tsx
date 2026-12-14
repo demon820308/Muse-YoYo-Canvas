@@ -13,6 +13,8 @@ useState,
 type MouseEvent as ReactMouseEvent,
 type ReactNode,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { TelaConfigPayload } from "./TelaSetupModal";
 import {
 NODE_TYPE_ICON,
 IconConfig,
@@ -44,7 +46,7 @@ export type BackgroundMode = "dots" | "lines" | "blank";
 
 /** Popup entries: the four tool nodes plus the sticky note. */
 export type ExtensionEntry = {
-  type: ToolNodeType | "sticky-note" | "workflow";
+  type: ToolNodeType | "sticky-note" | "workflow" | "tela";
   label: string;
 };
 
@@ -103,6 +105,17 @@ export function CanvasToolbar({
   onBackgroundModeChange: (mode: BackgroundMode) => void;
   onShowMediaInfoChange: (show: boolean) => void;
 }) {
+  const { data: telaCfgData } = useQuery<TelaConfigPayload>({
+    queryKey: ["tela-config"],
+    queryFn: async () => {
+      const res = await fetch("/tela/config");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    staleTime: 15_000,
+    retry: false,
+  });
+  const activeLocalEngine = telaCfgData?.config?.activeLocalEngine ?? "comfyui";
   const rootRef = useRef<HTMLDivElement>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [tipX, setTipX] = useState(0);
@@ -155,6 +168,8 @@ export function CanvasToolbar({
         return "配置";
       case "workflow":
         return "ComfyUI工作流";
+      case "tela":
+        return "Tela 模板";
       case "group":
         return "分组";
       case "extensions":
@@ -284,7 +299,9 @@ export function CanvasToolbar({
           {addBtn("video", "视频", <IconVideo size={17} />)}
           {addBtn("audio", "音频", <IconMusic size={17} />)}
           {addBtn("config", "配置", <IconConfig size={17} />)}
-          {addBtn("workflow", "ComfyUI工作流", <IconWorkflow size={17} />)}
+          {activeLocalEngine === "tela"
+            ? addBtn("tela", "Tela 模板", <IconWorkflow size={17} />)
+            : addBtn("workflow", "ComfyUI工作流", <IconWorkflow size={17} />)}
           {addBtn("group", "分组", <IconGroup size={17} />)}
           {extensionTypes.length
             ? btn("extensions", {

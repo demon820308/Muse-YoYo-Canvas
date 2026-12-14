@@ -51,6 +51,10 @@ export function TopProjectBar(props: {
   onOpenBridgeModal: () => void;
   comfyConnected?: boolean;
   onOpenComfyModal?: () => void;
+  activeLocalEngine?: "comfyui" | "tela";
+  onSwitchLocalEngine?: (next: "comfyui" | "tela") => void;
+  telaConnected?: boolean;
+  onOpenTelaModal?: () => void;
   importReport: ImportReport | null;
   dismissImportReport: () => void;
 }) {
@@ -76,13 +80,17 @@ export function TopProjectBar(props: {
     onOpenBridgeModal,
     comfyConnected,
     onOpenComfyModal,
+    activeLocalEngine = "comfyui",
+    onSwitchLocalEngine,
+    telaConnected,
+    onOpenTelaModal,
     importReport,
     dismissImportReport,
   } = props;
 
   const [sysStats, setSysStats] = useState<{
-    vramUsedGb: number;
-    vramTotalGb: number;
+    vramUsedGb: number | null;
+    vramTotalGb: number | null;
     ramPercent: number;
     cpuPercent: number;
   } | null>(null);
@@ -90,12 +98,14 @@ export function TopProjectBar(props: {
 
   useEffect(() => {
     let alive = true;
+    const statsUrl =
+      activeLocalEngine === "tela" ? "/tela/system-stats" : "/comfyui/system-stats";
     const loadStats = async () => {
       try {
-        const resp = await fetch("/comfyui/system-stats");
+        const resp = await fetch(statsUrl);
         if (resp.ok) {
           const data = await resp.json();
-          if (alive && data && typeof data.vramTotalGb === "number") {
+          if (alive && data && typeof data.ramPercent === "number") {
             setSysStats(data);
           }
         }
@@ -111,16 +121,18 @@ export function TopProjectBar(props: {
       alive = false;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [activeLocalEngine]);
 
   const handleFreeMemory = async () => {
     if (freeing) return;
     setFreeing(true);
     try {
-      const resp = await fetch("/comfyui/free-memory", { method: "POST" });
+      const freeUrl =
+        activeLocalEngine === "tela" ? "/tela/resident/free" : "/comfyui/free-memory";
+      const resp = await fetch(freeUrl, { method: "POST" });
       if (resp.ok) {
         const data = await resp.json();
-        if (data && typeof data.vramTotalGb === "number") setSysStats(data);
+        if (data && typeof data.ramPercent === "number") setSysStats(data);
       }
     } finally {
       setFreeing(false);
@@ -297,7 +309,12 @@ export function TopProjectBar(props: {
         <span className="flex-1" />
         <div className="pointer-events-auto mr-1.5 flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] tabular-nums text-[var(--text)] shadow-sm">
           <span>
-            VRAM {sysStats ? `${sysStats.vramUsedGb.toFixed(1)}/${sysStats.vramTotalGb.toFixed(1)}G` : "--"}
+            VRAM{" "}
+            {sysStats &&
+            typeof sysStats.vramUsedGb === "number" &&
+            typeof sysStats.vramTotalGb === "number"
+              ? `${sysStats.vramUsedGb.toFixed(1)}/${sysStats.vramTotalGb.toFixed(1)}G`
+              : "--"}
           </span>
           <span className="text-[var(--dim)]">·</span>
           <span>RAM {sysStats ? `${sysStats.ramPercent}%` : "--"}</span>
@@ -312,12 +329,57 @@ export function TopProjectBar(props: {
             onClick={() => void handleFreeMemory()}
             disabled={freeing}
             title="卸载模型并清理显存/内存"
-            className="ml-0.5 rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-[var(--text)] hover:bg-[var(--hover)] disabled:opacity-50"
+            className="ml-0.5 flex h-6 min-h-0 items-center rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 text-[11px] leading-none text-[var(--text)] hover:bg-[var(--hover)] disabled:opacity-50"
           >
             {freeing ? "清理中…" : "清理"}
           </button>
         </div>
-        {onOpenComfyModal ? (
+        {onSwitchLocalEngine ? (
+          <div className="pointer-events-auto mr-1.5 flex h-8 shrink-0 items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5 text-[11px] font-medium shadow-sm">
+            <button
+              type="button"
+              onClick={() => onSwitchLocalEngine("comfyui")}
+              className={`flex h-full min-h-0 items-center rounded-md px-2 leading-none transition-colors ${
+                activeLocalEngine === "comfyui"
+                  ? "bg-[var(--accent)] text-white"
+                  : "text-[var(--dim)] hover:text-[var(--text)]"
+              }`}
+              title="切换本地引擎为 ComfyUI"
+            >
+              ComfyUI
+            </button>
+            <button
+              type="button"
+              onClick={() => onSwitchLocalEngine("tela")}
+              className={`flex h-full min-h-0 items-center rounded-md px-2 leading-none transition-colors ${
+                activeLocalEngine === "tela"
+                  ? "bg-[var(--teal)] text-white"
+                  : "text-[var(--dim)] hover:text-[var(--text)]"
+              }`}
+              title="切换本地引擎为 Tela"
+            >
+              Tela
+            </button>
+          </div>
+        ) : null}
+        {activeLocalEngine === "tela" ? (
+          onOpenTelaModal ? (
+            <button
+              type="button"
+              onClick={onOpenTelaModal}
+              className="hit-40 pointer-events-auto mr-1.5 flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] font-medium text-[var(--text)] shadow-sm transition-colors hover:bg-[var(--hover)]"
+              aria-label="Tela 设置"
+              title="Tela 本地引擎设置"
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  telaConnected ? "bg-[var(--teal)]" : "bg-[var(--dim)]"
+                }`}
+              />
+              <span className="hidden sm:inline">Tela 设置</span>
+            </button>
+          ) : null
+        ) : onOpenComfyModal ? (
           <button
             type="button"
             onClick={onOpenComfyModal}

@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ConfigNodeBody } from "./ConfigNodeBody";
 import { ToolNodeBody, type ToolRunOptions } from "./ToolNodeBody";
 import { WorkflowNodeBody } from "./WorkflowNodeBody";
+import { TelaNodeBody } from "./TelaNodeBody";
 import { type WorkflowSlotBadge } from "./workflow-utils";
 import {
   msOf,
@@ -52,6 +53,11 @@ function formatVideoTime(sec: number): string {
   const m = Math.floor(total / 60);
   const s = total % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function formatGenElapsedSeconds(ms: number): string {
+  const sec = Math.max(0, ms) / 1000;
+  return sec < 100 ? `${sec.toFixed(1)}s` : `${Math.round(sec)}s`;
 }
 
 /** The zoom button on image/video node media: opens the shared
@@ -295,9 +301,20 @@ export function NodeCard({
         <span className="shrink-0 text-[var(--dim)]">
           <Icon size={13} />
         </span>
-        <span className="min-w-0 flex-1 truncate text-xs font-medium">
-          {node.title}
-        </span>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="min-w-0 truncate text-xs font-medium">
+            {node.title}
+          </span>
+          {node.genElapsedMs != null && !badgeActive ? (
+            <span
+              className="shrink-0 tabular-nums text-[10px] font-medium text-[var(--dim)]"
+              title={`生成耗时 ${(Math.max(0, node.genElapsedMs) / 1000).toFixed(1)} 秒`}
+              aria-label={`生成耗时 ${formatGenElapsedSeconds(node.genElapsedMs)}`}
+            >
+              {formatGenElapsedSeconds(node.genElapsedMs)}
+            </span>
+          ) : null}
+        </div>
         {workflowSlotBadge ? (
           <span
             className="shrink-0 rounded bg-[var(--teal)]/20 px-1.5 py-px text-[10px] font-semibold leading-4 text-[var(--teal)]"
@@ -612,6 +629,15 @@ export function NodeCard({
             generating={generating}
             onPatchNode={onPatchNode}
             onRunWorkflow={onGenerateNode}
+            onStopNode={onStopNode}
+          />
+        ) : node.type === "tela" ? (
+          <TelaNodeBody
+            node={node}
+            inputs={inputs}
+            generating={generating}
+            onPatchNode={onPatchNode}
+            onRunTela={onGenerateNode}
             onStopNode={onStopNode}
           />
         ) : node.type === "sticky-note" ? (

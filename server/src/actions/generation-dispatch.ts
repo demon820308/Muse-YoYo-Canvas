@@ -15,6 +15,7 @@ import { mirrorNodeMedia } from "./queue-sweep";
 import { isBridgeQueuedError, queueNodeForBridge } from "./bridge-jobs";
 import { getNodeGenEngine } from "../../../local/comfyui";
 import { dispatchComfyGenerationForMediaNode } from "./comfyui-workflows";
+import { dispatchTelaGenerationForMediaNode } from "./tela-jobs";
 
 // Dispatch: the single paths every entry point (generate buttons, queue
 // consumer, config runs) funnels through. The node must already be
@@ -190,7 +191,8 @@ export async function dispatchImageGeneration(
     return { status: "failed", error: EMPTY_PROMPT_MESSAGE };
   }
   await ensureRefFilesSynced(ctx, db, node.projectId, context.imageRefs);
-  if (getNodeGenEngine(node.id) === "comfyui") {
+  const nodeEngine = getNodeGenEngine(node.id);
+  if (nodeEngine === "comfyui") {
     return dispatchComfyGenerationForMediaNode({
       ctx,
       db,
@@ -198,6 +200,16 @@ export async function dispatchImageGeneration(
       kind: "image",
       prompt: context.prompt,
       refs: context.imageRefs,
+    });
+  }
+  if (nodeEngine === "tela") {
+    return dispatchTelaGenerationForMediaNode({
+      ctx,
+      db,
+      node,
+      kind: "image",
+      prompt: context.prompt,
+      refs: context.refs,
     });
   }
   const ratio = normalizeImageRatio(node.genRatio);
@@ -333,7 +345,8 @@ export async function dispatchVideoGeneration(
   const project = await getProjectRow(db, node.projectId);
   const allImageRefs = [...(override?.extraImageRefs ?? []), ...context.imageRefs];
   await ensureRefFilesSynced(ctx, db, node.projectId, allImageRefs);
-  if (getNodeGenEngine(node.id) === "comfyui") {
+  const videoEngine = getNodeGenEngine(node.id);
+  if (videoEngine === "comfyui") {
     return dispatchComfyGenerationForMediaNode({
       ctx,
       db,
@@ -341,6 +354,16 @@ export async function dispatchVideoGeneration(
       kind: "video",
       prompt: promptText,
       refs: allImageRefs,
+    });
+  }
+  if (videoEngine === "tela") {
+    return dispatchTelaGenerationForMediaNode({
+      ctx,
+      db,
+      node,
+      kind: "video",
+      prompt: promptText,
+      refs: [...(override?.extraImageRefs ?? []), ...context.refs],
     });
   }
   const usableRefs = allImageRefs.filter((r) => r.filePath);
@@ -531,8 +554,8 @@ export async function dispatchGeneration(
   node: NodeRow,
   kind: "image" | "video" | "audio" | "text",
 ): Promise<GenDispatch> {
-  if (node.type === "workflow") {
-    return { status: "failed", error: "请直接运行工作流节点" };
+  if (node.type === "workflow" || node.type === "tela") {
+    return { status: "failed", error: "请直接运行工作流或模板节点" };
   }
   if (kind === "video") return dispatchVideoGeneration(ctx, db, node);
   if (kind === "audio") return dispatchAudioGeneration(ctx, db, node);

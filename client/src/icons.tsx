@@ -334,6 +334,7 @@ export const NODE_TYPE_ICON: Record<
   "llm-prompt": (p) => <IconSpark {...p} />,
   "sticky-note": IconStickyNote,
   workflow: IconWorkflow,
+  tela: IconWorkflow,
 };
 
 export const IconUpload = (p: { size?: number; className?: string }) => (

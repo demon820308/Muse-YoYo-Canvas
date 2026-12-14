@@ -46,6 +46,7 @@ import { useToolbarActions } from "./hooks/use-toolbar-actions";
 import { AppDialogs } from "./components/AppDialogs";
 import { BridgeSetupModal, type BridgeSummary } from "./components/BridgeSetupModal";
 import { ComfyUiSetupModal, type ComfyUiConfigPayload } from "./components/ComfyUiSetupModal";
+import { TelaSetupModal, type TelaConfigPayload } from "./components/TelaSetupModal";
 import { AppCanvasWorkspace } from "./components/AppCanvasWorkspace";
 import { TopProjectBar } from "./components/TopProjectBar";
 import { type PreviewTarget } from "./components/MediaPreviewDialog";
@@ -110,6 +111,7 @@ export function App() {
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
   const [bridgeModalOpen, setBridgeModalOpen] = useState(false);
   const [comfyModalOpen, setComfyModalOpen] = useState(false);
+  const [telaModalOpen, setTelaModalOpen] = useState(false);
   const [bridgeSummary, setBridgeSummary] = useState<BridgeSummary | null>(null);
   const [bridgeSummaryTimeout, setBridgeSummaryTimeout] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
@@ -125,6 +127,33 @@ export function App() {
     staleTime: 15_000,
     retry: false,
   });
+
+  const { data: telaCfgData } = useQuery<TelaConfigPayload>({
+    queryKey: ["tela-config"],
+    queryFn: async () => {
+      const res = await fetch("/tela/config");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    staleTime: 15_000,
+    retry: false,
+  });
+
+  const activeLocalEngine = telaCfgData?.config?.activeLocalEngine ?? "comfyui";
+  const handleSwitchLocalEngine = useCallback(
+    async (next: "comfyui" | "tela") => {
+      if (next === activeLocalEngine) return;
+      await fetch("/tela/config", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ activeLocalEngine: next }),
+      }).catch(() => {});
+      await queryClient.invalidateQueries({ queryKey: ["tela-config"] });
+      await queryClient.invalidateQueries({ queryKey: ["comfyui-config"] });
+      showToast(next === "tela" ? "已切换至 Tela 本地引擎" : "已切换至 ComfyUI 本地引擎");
+    },
+    [activeLocalEngine, queryClient, showToast],
+  );
 
   const refreshBridgeSummary = useCallback(async () => {
     try {
@@ -964,6 +993,10 @@ export function App() {
         onOpenBridgeModal={() => setBridgeModalOpen(true)}
         comfyConnected={Boolean(comfyCfgData?.status?.ok)}
         onOpenComfyModal={() => setComfyModalOpen(true)}
+        activeLocalEngine={activeLocalEngine}
+        onSwitchLocalEngine={(next) => void handleSwitchLocalEngine(next)}
+        telaConnected={Boolean(telaCfgData?.status?.ok)}
+        onOpenTelaModal={() => setTelaModalOpen(true)}
         importReport={importReport}
         dismissImportReport={() => setImportReport(null)}
       />
@@ -1239,6 +1272,11 @@ export function App() {
       <ComfyUiSetupModal
         open={comfyModalOpen}
         onClose={() => setComfyModalOpen(false)}
+      />
+
+      <TelaSetupModal
+        open={telaModalOpen}
+        onClose={() => setTelaModalOpen(false)}
       />
     </div>
   );

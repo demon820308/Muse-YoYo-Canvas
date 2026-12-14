@@ -9,6 +9,8 @@
 //   pointer events reach the canvas.
 
 import { useEffect, useRef, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { TelaConfigPayload } from "./TelaSetupModal";
 import {
 NODE_TYPE_ICON,
 IconCopy,
@@ -244,6 +246,7 @@ const CREATE_ORDER: NodeType[] = [
   "audio",
   "config",
   "workflow",
+  "tela",
   "group",
 ];
 
@@ -269,13 +272,27 @@ export function NodeCreateMenu({
   onCreate: (type: NodeType) => void;
   onClose: () => void;
 }) {
+  const { data: telaCfgData } = useQuery<TelaConfigPayload>({
+    queryKey: ["tela-config"],
+    queryFn: async () => {
+      const res = await fetch("/tela/config");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    staleTime: 15_000,
+    retry: false,
+  });
+  const activeLocalEngine = telaCfgData?.config?.activeLocalEngine ?? "comfyui";
+  const visibleOrder = CREATE_ORDER.filter((t) =>
+    activeLocalEngine === "tela" ? t !== "workflow" : t !== "tela",
+  );
   const StickyIcon = NODE_TYPE_ICON["sticky-note"] ?? IconGroup;
   return (
     <MenuShell x={x} y={y} estHeight={460} onClose={onClose} label="选择节点" width={192}>
       <CreateMenuHeader title="选择节点" onClose={onClose} />
       <div className="max-h-[70vh] overflow-y-auto">
         <div className="grid gap-0.5">
-          {CREATE_ORDER.map((type) => {
+          {visibleOrder.map((type) => {
             const Icon = NODE_TYPE_ICON[type] ?? IconGroup;
             return (
               <CreateOption
@@ -324,6 +341,7 @@ export type ConnectCreateType =
   | "audio"
   | "config"
   | "workflow"
+  | "tela"
   | ToolNodeType;
 
 const CONNECT_OPTIONS: { type: ConnectCreateType; title: string }[] = [
@@ -333,6 +351,7 @@ const CONNECT_OPTIONS: { type: ConnectCreateType; title: string }[] = [
   { type: "audio", title: "音频参" },
   { type: "config", title: "配置节点" },
   { type: "workflow", title: "ComfyUI工作流" },
+  { type: "tela", title: "Tela 模板" },
 ];
 
 export function ConnectionCreateMenu({
@@ -346,12 +365,26 @@ export function ConnectionCreateMenu({
   onCreate: (type: ConnectCreateType) => void;
   onClose: () => void;
 }) {
+  const { data: telaCfgData } = useQuery<TelaConfigPayload>({
+    queryKey: ["tela-config"],
+    queryFn: async () => {
+      const res = await fetch("/tela/config");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    staleTime: 15_000,
+    retry: false,
+  });
+  const activeLocalEngine = telaCfgData?.config?.activeLocalEngine ?? "comfyui";
+  const visibleOptions = CONNECT_OPTIONS.filter((o) =>
+    activeLocalEngine === "tela" ? o.type !== "workflow" : o.type !== "tela",
+  );
   return (
     <MenuShell x={x} y={y} estHeight={420} onClose={onClose} label="引用该节点生成" width={192}>
       <CreateMenuHeader title="引用该节点生成" onClose={onClose} />
       <div className="max-h-[70vh] overflow-y-auto">
         <div className="grid gap-0.5">
-          {CONNECT_OPTIONS.map((opt) => {
+          {visibleOptions.map((opt) => {
             const Icon = NODE_TYPE_ICON[opt.type] ?? IconGroup;
             return (
               <CreateOption

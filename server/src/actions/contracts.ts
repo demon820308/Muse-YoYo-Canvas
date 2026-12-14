@@ -26,6 +26,7 @@ export const nodeType = z.enum([
   "llm-prompt",
   "sticky-note",
   "workflow",
+  "tela",
 ]);
 
 /** The tool node types. */
@@ -67,6 +68,7 @@ export const nodeShape = z.object({
   genStatus: genStatusEnum,
   genError: z.string().nullable(),
   genStartedAt: z.string().nullable(),
+  genElapsedMs: z.number().nullable(),
   genRatio: z.string().nullable(),
   genSize: z.string().nullable(),
   genDuration: z.number().nullable(),
@@ -193,6 +195,7 @@ export async function toNode(ctx: Ctx, row: NodeRow): Promise<z.infer<typeof nod
     genStatus: row.genStatus,
     genError: row.genError,
     genStartedAt: row.genStartedAt ? row.genStartedAt.toISOString() : null,
+    genElapsedMs: row.genElapsedMs ?? null,
     genRatio: row.genRatio,
     genSize: row.genSize,
     genDuration: row.genDuration,

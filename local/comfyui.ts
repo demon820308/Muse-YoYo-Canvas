@@ -6,7 +6,7 @@ import { basename, resolve } from "node:path";
 import { atomicWriteFileSync } from "./atomic-write";
 import { DATA_DIR } from "./config";
 
-export type NodeGenEngine = "muse" | "comfyui";
+export type NodeGenEngine = "muse" | "comfyui" | "tela";
 
 export type ComfyUiConfig = {
   enabled: boolean;
@@ -218,7 +218,7 @@ export function readComfyUiConfig(): ComfyUiConfig {
     const nodeEngines: Record<string, NodeGenEngine> = {};
     if (raw.nodeEngines && typeof raw.nodeEngines === "object") {
       for (const [k, v] of Object.entries(raw.nodeEngines)) {
-        if (v === "muse" || v === "comfyui") nodeEngines[k] = v;
+        if (v === "muse" || v === "comfyui" || v === "tela") nodeEngines[k] = v;
       }
     }
     const recentUrls = Array.isArray(raw.recentUrls)
@@ -292,8 +292,9 @@ export function writeComfyUiConfig(patch: Partial<ComfyUiConfig>): ComfyUiConfig
 
 export function getNodeGenEngine(nodeId: string): NodeGenEngine {
   const cfg = readComfyUiConfig();
-  if (!cfg.enabled) return "muse";
-  return cfg.nodeEngines[nodeId] ?? "muse";
+  const engine = cfg.nodeEngines[nodeId] ?? "muse";
+  if (engine === "comfyui" && !cfg.enabled) return "muse";
+  return engine;
 }
 
 export function setNodeGenEngine(nodeId: string, engine: NodeGenEngine): ComfyUiConfig {
@@ -571,6 +572,18 @@ export async function getComfySystemStats(): Promise<{
   return { vramUsedGb, vramTotalGb, ramPercent, cpuPercent };
 }
 
+export async function freeComfyMemory(): Promise<void> {
+  await comfyFetch(
+    "/free",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ unload_models: true, free_memory: true }),
+    },
+    10_000,
+  ).catch(() => {});
+}
+
 export async function handleComfyUi(req: Request, url: URL): Promise<Response> {
   const path = url.pathname;
 
@@ -579,15 +592,7 @@ export async function handleComfyUi(req: Request, url: URL): Promise<Response> {
   }
 
   if (req.method === "POST" && path === "/comfyui/free-memory") {
-    await comfyFetch(
-      "/free",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ unload_models: true, free_memory: true }),
-      },
-      10_000,
-    ).catch(() => {});
+    await freeComfyMemory();
     await new Promise((r) => setTimeout(r, 250));
     const stats = await getComfySystemStats();
     return Response.json({ ok: true, ...stats });
@@ -638,7 +643,7 @@ export async function handleComfyUi(req: Request, url: URL): Promise<Response> {
       nodeId?: string;
       engine?: string;
     } | null;
-    if (!body?.nodeId || (body.engine !== "muse" && body.engine !== "comfyui")) {
+    if (!body?.nodeId || (body.engine !== "muse" && body.engine !== "comfyui" && body.engine !== "tela")) {
       return Response.json({ error: "invalid_params" }, { status: 400 });
     }
     const config = setNodeGenEngine(body.nodeId, body.engine);

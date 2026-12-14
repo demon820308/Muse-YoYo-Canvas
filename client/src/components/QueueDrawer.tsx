@@ -68,6 +68,10 @@ const GEN_ENGINE_META: Record<
     label: "ComfyUI",
     cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
   },
+  tela: {
+    label: "Tela",
+    cls: "bg-[var(--teal)]/15 text-[var(--teal)]",
+  },
 };
 
 function GenEngineBadge({
@@ -108,7 +112,7 @@ function InFlightRow({
     prog?.state === "running" && prog.percent > 0
       ? `生成中 ${prog.percent}%`
       : prog?.state === "queued"
-        ? "ComfyUI 排队中"
+        ? `${r.genEngine === "tela" ? "Tela" : "ComfyUI"} 排队中`
         : working
           ? "生成中"
           : "排队中";
@@ -137,7 +141,7 @@ function InFlightRow({
       <p className="mt-1 text-[11px] text-[var(--dim)]">
         {showProject && r.projectName ? `${r.projectName} · ` : ""}
         {NODE_TYPE_LABEL[r.nodeType] ?? r.nodeType ?? "节点"}
-        {r.genKind && r.nodeType !== "workflow"
+        {r.genKind && r.nodeType !== "workflow" && r.nodeType !== "tela"
           ? ` · ${({ image: "图片", video: "视频", audio: "音频", text: "文本", tool: "工作流" } as Record<string, string>)[r.genKind] ?? r.genKind}`
           : ""}
         {r.genDuration ? ` · ${r.genDuration} 秒` : ""}

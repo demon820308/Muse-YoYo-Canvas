@@ -74,6 +74,7 @@ export const NODE_DEFAULTS: Record<NodeType, { w: number; h: number; title: stri
   "llm-prompt": { w: 320, h: 268, title: "AI 提示词" },
   "sticky-note": { w: 240, h: 200, title: "便签" },
   workflow: { w: 320, h: 320, title: "ComfyUI工作流" },
+  tela: { w: 320, h: 380, title: "Tela 模板" },
 };
 
 const CARD_CHROME_W = 14;
@@ -165,6 +166,7 @@ const buildNode = useCallback(
       genStatus: "idle",
       genError: null,
       genStartedAt: null,
+      genElapsedMs: null,
       genSize: null,
       genKind: null,
       mediaBlobKey: null,

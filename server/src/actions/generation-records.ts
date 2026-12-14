@@ -22,7 +22,7 @@ import {
 
 export type GenerationOutcomeStatus = "done" | "failed" | "stopped" | "cancelled";
 
-export const genEngineSchema = z.enum(["muse", "local", "comfyui"]);
+export const genEngineSchema = z.enum(["muse", "local", "comfyui", "tela"]);
 export type GenEngineSource = z.infer<typeof genEngineSchema>;
 
 const LOCAL_TOOL_NODE_TYPES = new Set([
@@ -37,7 +37,9 @@ export function inferGenerationEngine(node: {
   filePath?: string | null;
 }): GenEngineSource {
   if (node.type === "workflow") return "comfyui";
+  if (node.type === "tela") return "tela";
   if (node.genTaskId?.startsWith("comfyui:")) return "comfyui";
+  if (node.genTaskId?.startsWith("tela:")) return "tela";
   if (LOCAL_TOOL_NODE_TYPES.has(node.type)) return "local";
   return "muse";
 }

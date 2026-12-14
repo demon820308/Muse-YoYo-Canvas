@@ -33,6 +33,8 @@ function blockColor(node: CanvasNode): string {
       return "#e07b4f";
     case "workflow":
       return "#7c5cff";
+    case "tela":
+      return "#14b8a6";
     case "sticky-note":
       return node.color || "var(--accent)";
     case "group":

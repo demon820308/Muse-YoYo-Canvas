@@ -15,6 +15,7 @@ import { PackageActions } from "./actions/package";
 import { ProjectsActions } from "./actions/projects";
 import { PromptsActions } from "./actions/prompts";
 import { WorkflowActions } from "./actions/comfyui-workflows";
+import { TelaActions } from "./actions/tela-jobs";
 
 export const Actions = {
   ...ProjectsActions,
@@ -26,4 +27,5 @@ export const Actions = {
   ...MediaEditActions,
   ...PackageActions,
   ...WorkflowActions,
+  ...TelaActions,
 } satisfies ActionsModule;

@@ -154,6 +154,19 @@ const spot = findFreeSpot(place.x, place.y, place.width, place.height, siblings)
 return { ...place, x: spot.x, y: spot.y };
 }
 
+export function computeGenElapsedMs(
+  source: Pick<NodeRow, "genStartedAt" | "genStatus" | "updatedAt">,
+  now = new Date(),
+): number | null {
+  if (source.genStartedAt) {
+    return Math.max(0, now.getTime() - source.genStartedAt.getTime());
+  }
+  if (source.genStatus === "queued" || source.genStatus === "working") {
+    return Math.max(0, now.getTime() - source.updatedAt.getTime());
+  }
+  return null;
+}
+
 export async function attachResultNode(
 db: Db,
 source: NodeRow,
@@ -162,6 +175,7 @@ fields: MediaResultFields,
 const place = await placeResult(db, source, fields.type, fields.genSize);
 const resultId = fields.id?? crypto.randomUUID();
 const now = new Date();
+const elapsedMs = computeGenElapsedMs(source, now);
 const countRows = await db
 .select({ id: schema.canvasNodes.id})
 .from(schema.canvasNodes)
@@ -184,6 +198,7 @@ hidden: false,
 groupId: null,
 color: null,
 genStatus: "idle",
+genElapsedMs: elapsedMs,
 genRatio:
 fields.type === "image"
 ? normalizeImageRatio(source.genRatio)
@@ -229,6 +244,7 @@ genError: null,
 genTaskId: null,
 genClaimToken: null,
 genStartedAt: null,
+genElapsedMs: elapsedMs,
 status: "success",
 updatedAt: now,
 })
@@ -313,6 +329,7 @@ export async function fillResultIntoNode(
       genTaskId: null,
       genClaimToken: null,
       genStartedAt: null,
+      genElapsedMs: computeGenElapsedMs(anchor, now) ?? computeGenElapsedMs(source, now),
       genSize: fields.genSize ?? source.genSize,
       genDuration:
         fields.type === "audio" && fields.durationSeconds != null
@@ -397,6 +414,7 @@ export async function forkSiblingForRegen(
     groupId: source.groupId,
     color: source.color,
     genStatus: "idle",
+    genElapsedMs: null,
     genRatio: source.genRatio,
     genSize: null,
     genDuration: source.genDuration,
@@ -551,6 +569,7 @@ await db
 genStatus: "working",
 genError: null,
 genStartedAt: new Date(),
+genElapsedMs: null,
 status: "loading",
 updatedAt: new Date(),
 })

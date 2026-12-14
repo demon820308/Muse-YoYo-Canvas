@@ -1230,6 +1230,7 @@ function AssetRow({
     genStatus: "idle",
     genError: null,
     genStartedAt: null,
+    genElapsedMs: null,
     genRatio: null,
     genSize: null,
     genDuration: null,

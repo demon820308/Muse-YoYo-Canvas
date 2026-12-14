@@ -135,6 +135,7 @@ export type NodeDraft = Omit<
   | "genStatus"
   | "genError"
   | "genStartedAt"
+  | "genElapsedMs"
   | "genSize"
   | "genKind"
   | "mediaBlobKey"
@@ -202,6 +203,7 @@ export const SEQ_TYPE_LABEL: Record<NodeType, string> = {
   "llm-prompt": "AI 提示词",
   "sticky-note": "便签",
   workflow: "ComfyUI工作流",
+  tela: "Tela 模板",
 };
 
 export const NODE_TYPE_LABEL: Record<NodeType, string> = {
@@ -220,6 +222,7 @@ export const NODE_TYPE_LABEL: Record<NodeType, string> = {
   "llm-prompt": "AI 提示词",
   "sticky-note": "便签",
   workflow: "ComfyUI工作流",
+  tela: "Tela 模板",
 };
 
 export const STATUS_COLOR: Record<NodeStatus, string> = {

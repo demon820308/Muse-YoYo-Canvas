@@ -27,6 +27,7 @@ import {
   type WorkflowUsageMap,
 } from "./workflow-utils";
 import { WidthHeightPresetBar } from "./WidthHeightPresetBar";
+import type { TelaConfigPayload } from "./TelaSetupModal";
 
 export type { WorkflowPort, WorkflowSummary } from "./workflow-utils";
 
@@ -306,12 +307,42 @@ export function WorkflowNodeBody({
     return computeResolutionPreview(arVal, mpVal);
   }, [paramPorts, cfg.values]);
 
+  const { data: telaCfg } = useQuery<TelaConfigPayload>({
+    queryKey: ["tela-config"],
+    queryFn: async () => {
+      const res = await fetch("/tela/config");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    staleTime: 15_000,
+    retry: false,
+  });
+  const isTelaActive = telaCfg?.config?.activeLocalEngine === "tela";
+
   return (
     <div
       data-canvas-no-zoom
       className="relative flex h-full min-h-0 flex-col gap-1.5 px-2.5 pb-2 text-xs"
       onPointerDown={(e) => e.stopPropagation()}
     >
+      {isTelaActive ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
+          <span>当前本地引擎为 Tela</span>
+          <button
+            type="button"
+            onClick={() => {
+              void fetch("/tela/config", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ activeLocalEngine: "comfyui" }),
+              }).then(() => queryClient.invalidateQueries({ queryKey: ["tela-config"] }));
+            }}
+            className="shrink-0 rounded bg-amber-500/30 px-1.5 py-0.5 font-medium text-amber-100 hover:bg-amber-500/50"
+          >
+            切回 ComfyUI
+          </button>
+        </div>
+      ) : null}
       {/* Header row: searchable workflow selector + import + refresh + open */}
       <div className="flex shrink-0 items-center gap-1">
         <button

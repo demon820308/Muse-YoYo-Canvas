@@ -43,6 +43,7 @@ import {
 import type { Db } from "../server/src/actions/contracts";
 import {
   attachResultNode,
+  computeGenElapsedMs,
   getNodeRow,
   getProjectRow,
 } from "../server/src/actions/graph-helpers";
@@ -333,6 +334,7 @@ async function handleResult(req: Request, deps: Deps, db: Db): Promise<Response>
         curCfg = {};
       }
       curCfg.wrapPrompt = false;
+      const now = new Date();
       await db
         .update(schema.canvasNodes)
         .set({
@@ -342,7 +344,8 @@ async function handleResult(req: Request, deps: Deps, db: Db): Promise<Response>
           genStatus: "done",
           genError: null,
           genStartedAt: null,
-          updatedAt: new Date(),
+          genElapsedMs: computeGenElapsedMs(node, now),
+          updatedAt: now,
         })
         .where(eq(schema.canvasNodes.id, node.id));
       await settleBridgeJob(db, jobId, "done");
