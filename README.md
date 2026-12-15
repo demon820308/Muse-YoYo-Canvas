@@ -13,6 +13,15 @@
 
 </div>
 
+> [!IMPORTANT]
+> **🎬 配套本地高速视频/图像推理引擎：TelaUi（Tela-Web）**
+>
+> 本地 **文生视频（`t2v`）/ 参考生视频（`i2v`）/ 首尾帧 / 超分 / 静帧** 加速推理需配合 **TelaUi** 使用：
+>
+> [![直达 TelaUi 仓库](https://img.shields.io/badge/%F0%9F%91%89%20%E7%9B%B4%E8%BE%BE%20TelaUi%20%E4%BB%93%E5%BA%93-demon820308%2FTelaUi-6366f1?style=for-the-badge&logo=github)](https://github.com/demon820308/TelaUi)
+>
+> **直达地址：https://github.com/demon820308/TelaUi**
+
 ---
 
 **YoYoCanvas Local** 由云端 YoYo画布 Space 源码独立演进而来，完整保留节点式无限画布体验，并将项目工程、内容寻址媒体库（Blob）、生成记录与配置全部落盘到本地 `./data/` 目录。支持按节点在 **Muse「YoYo桥」**、**[TelaUi](https://github.com/demon820308/TelaUi)**、**ComfyUI**、**AGY 本地引擎** 与 **Gemini 网页版** 之间自由路由。
@@ -103,7 +112,9 @@ flowchart LR
 
 ### 1. Tela / TelaUi（本地视频与图像加速推理）
 
-- **配套仓库**：[**https://github.com/demon820308/TelaUi**](https://github.com/demon820308/TelaUi)
+[![直达 TelaUi 仓库](https://img.shields.io/badge/%F0%9F%91%89%20%E5%89%8D%E5%BE%80%20TelaUi%20%E5%AE%98%E6%96%B9%E4%BB%93%E5%BA%93-https%3A%2F%2Fgithub.com%2Fdemon820308%2FTelaUi-6366f1?style=for-the-badge&logo=github)](https://github.com/demon820308/TelaUi)
+
+- **直达地址**：[**https://github.com/demon820308/TelaUi**](https://github.com/demon820308/TelaUi)
 - **接入步骤**：
   1. 启动本地 **TelaUi**（Tela-Web，默认监听 `http://127.0.0.1:3000`）。
   2. 在画布顶部打开「**Tela**」设置弹窗（[`TelaSetupModal.tsx`](client/src/components/TelaSetupModal.tsx)），测试连通性并选择默认生图 / 视频模板。
