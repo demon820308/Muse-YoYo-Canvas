@@ -1,163 +1,184 @@
-# YoYo画布 · 本地版（YoYoCanvas Local）
+<div align="center">
 
-本地优先的多模态 AI 创作工作流画布，由云端 YoYo画布 Space 源码独立演进而来。界面与交互保持一致，所有项目、媒体资产、生成记录与配置均保存在本地 `./data/` 目录，并支持 **Muse「YoYo桥」**、**TelaUi（Tela 本地加速推理）**、**ComfyUI**、**本地 AGY 引擎（Nano Banana / 本地推理）** 与 **Gemini 网页版（Pro 会员无头生图）** 多路生成通道按节点自由切换。
+# YoYoCanvas Local · YoYo画布本地版
+
+**本地优先的多模态 AI 创作工作流画布 — 多引擎路由 · 节点式编排 · 解压即用**
+
+[![Release](https://img.shields.io/github/v/release/demon820308/Muse-YoYo-Canvas?style=flat-square&color=f59e0b)](https://github.com/demon820308/Muse-YoYo-Canvas/releases)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20%7C%20macOS-18181b?style=flat-square)](#快速开始)
+[![Runtime](https://img.shields.io/badge/Runtime-Bun%201.4.3-fbf0df?style=flat-square&logo=bun&logoColor=000)](https://bun.sh)
+[![TelaUi](https://img.shields.io/badge/Companion-TelaUi-6366f1?style=flat-square)](https://github.com/demon820308/TelaUi)
+
+[快速开始](#快速开始) · [系统架构](#系统架构) · [引擎生态](#多引擎配置指南) · [节点能力](#核心能力) · [目录与数据](#项目结构与数据目录) · [安全边界](#环境变量与安全边界)
+
+</div>
 
 ---
 
-## 核心特性
-
-- **无限画布与 13 类节点**
-  - **内容与生成节点**：文本（`text`）、图片（`image`，8 档比例 `16:9` ~ `21:9`）、视频（`video`，1–30s）、音频（`audio`）、多模式生成配置（`config`，支持生图/文本/视频/音频与提示词组装）、ComfyUI 工作流节点（`workflow`）与 **Tela 模板节点（`tela`）**。
-  - **工具节点**：视频抽帧（`video-frames`，首帧/尾帧/自动与宫格抽帧表）、视频接力（`video-relay`）、提取音频（`audio-extract`）、视频配乐（`video-compose`）、提示词逆推（`prompt-reverse`，5 种模式）、绘制蒙版（`image-mask`，内置蒙版画板与局部编辑）。
-  - **组织与辅助**：分组（`group`）、便签（`sticky-note`），以及图像悬浮快捷工具（裁剪、宫格切分、放大、换角度、复制/逆推提示词等）。
-- **多路 AI 生成引擎（按节点切换）**
-  - **Muse「YoYo桥」**：本地队列 + Cloudflare 隧道 + 云端独立 Space「YoYo桥」，支持多 Muse 账号档案、双配对槽位（支持自定义名称、在线状态检测与槽位迁移），在途任务不丢单。
-  - **Tela / [TelaUi](https://github.com/demon820308/TelaUi)**：直连本地 Tela-Web 服务（默认 `http://127.0.0.1:3000`），同步内置与用户自建模板，支持 `t2v` / `i2v` / `still` / `keyframe` / `upscale` 等场景、实时采样步数与 VRAM 监控，并支持与 ComfyUI 之间一键切换与显存释放。
-  - **ComfyUI 本地工作流**：支持局域网/本地 ComfyUI 地址配置、多工作流目录与节点级生图/生视频。
-  - **AGY 本地引擎**：一键部署与登录本地 `agy` CLI，支持本地推理、提示词逆推、画布 Agent 与 Nano Banana 生图。
-  - **Gemini 网页版**：直接复用本机 Chrome / Edge 与独立档案目录登录 `gemini.google.com`，免 API Key 按需无头串行生图。
-- **画布 AI Agent 与 Skills**
-  - 支持 Muse Agent、AGY CLI、OpenAI 兼容接口、Anthropic 四类模型配置；支持 `@` 引用画布节点、自动执行增删改连线/触发生成/分组/存提示词等操作。
-  - 内置多会话历史管理与 Skills 沉淀（支持从当前画布或对话一键提取 Skill）。
-- **本地媒体处理与整包迁移**
-  - 集成 `ffmpeg` / `ffprobe`：本地完成抽帧、提音频、配乐合成、裁剪切分、放大、视频海报与播放代理转码，以及成片尺寸实测。
-  - 支持 `.yoyo-canvas.zip` 项目整包导出与导入迁移，支持自定义和迁移项目工作目录。
+**YoYoCanvas Local** 由云端 YoYo画布 Space 源码独立演进而来，完整保留节点式无限画布体验，并将项目工程、内容寻址媒体库（Blob）、生成记录与配置全部落盘到本地 `./data/` 目录。支持按节点在 **Muse「YoYo桥」**、**[TelaUi](https://github.com/demon820308/TelaUi)**、**ComfyUI**、**AGY 本地引擎** 与 **Gemini 网页版** 之间自由路由。
 
 ---
 
 ## 快速开始
 
-### Windows（推荐，解压即用）
+### Windows 解压即用（推荐普通用户）
 
-1. **普通用户**：前往 [GitHub Releases](https://github.com/demon820308/Muse-YoYo-Canvas/releases) 下载最新 `YoYo-Canvas-Local-*-win-x64.zip` 压缩包并解压到本机磁盘（如 `D:\YoYo-Canvas-Local`）。压缩包已内置 Bun、ffmpeg/ffprobe、cloudflared 与预构建前端。
-2. **源码用户**：克隆仓库后放到本机磁盘（如 `D:\yoyo-local`）。
-3. 双击 [`start.bat`](file:///g:/YoYo-Local-For-Muse/start.bat)：
-   - 优先使用随包 `runtime/` 下的运行时，缺失时自动检测或通过 `winget` 安装 **Bun**、**ffmpeg**、**cloudflared**。
-   - 首次运行自动执行 `bun install` 与 `bun run build:client`。
-   - 启动本地服务并自动打开浏览器访问 `http://127.0.0.1:3737`。
-3. 辅助批处理脚本：
-   - [`stop.bat`](file:///g:/YoYo-Local-For-Muse/stop.bat)：停止占用本地端口（默认 `3737`）的服务进程。
-   - [`backup.bat`](file:///g:/YoYo-Local-For-Muse/backup.bat)：将 `./data/` 完整备份到 `backup/data-<时间戳>/`。
-   - [`diagnose.bat`](file:///g:/YoYo-Local-For-Muse/diagnose.bat)：运行诊断脚本生成脱敏排查报告。
+1. 前往 [**GitHub Releases**](https://github.com/demon820308/Muse-YoYo-Canvas/releases) 下载最新的 `YoYo-Canvas-Local-*-win-x64.zip`。
+2. 解压至任意**纯英文路径**目录（如 `D:\YoYo-Canvas-Local`）。
+3. 双击 [`start.bat`](start.bat)，程序将自动启动本地服务并在浏览器打开 `http://127.0.0.1:3737`。
 
-### Linux / macOS 与开发命令
+> [!NOTE]
+> 发布包已内置 `Bun 1.4.3`、`ffmpeg / ffprobe`、`cloudflared` 与预构建前端资源，无需额外安装 Node.js、Python 或包管理器。
 
-```bash
-./start.sh              # 首次自动安装依赖并构建前端，随后启动服务
-```
+<details>
+<summary>Windows 辅助脚本与源码运行命令（开发者适用）</summary>
 
-常用 npm/bun 脚本（见 [`package.json`](file:///g:/YoYo-Local-For-Muse/package.json)）：
+| 脚本 / 命令 | 说明 |
+| --- | --- |
+| [`stop.bat`](stop.bat) | 停止占用本地端口（默认 `3737`）的服务进程 |
+| [`backup.bat`](backup.bat) | 将 `./data/` 完整备份至 `backup/data-<时间戳>/` |
+| [`diagnose.bat`](diagnose.bat) | 运行 [`scripts/diagnose.ts`](scripts/diagnose.ts) 生成脱敏排查报告 |
+| `./start.sh` | Linux / macOS 一键构建并启动（需系统已安装 `bun` 与 `ffmpeg`） |
 
 ```bash
-bun install
-bun run build:client    # 构建前端静态资源 → client/dist（改动 client/src 后需执行）
-bun run local:start     # 直接启动本地服务（http://127.0.0.1:3737）
-bun run local:dev       # 构建前端并启动本地服务
-bun run local:diagnose  # 生成脱敏诊断报告（scripts/diagnose.ts）
-bun run typecheck       # 类型检查（client + server）
-bun run test            # 运行全部测试（server + local + client）
+bun install --frozen-lockfile
+bun run build:client    # 构建前端静态资源 → client/dist
+bun run local:start     # 启动本地服务 (http://127.0.0.1:3737)
+bun run local:dev       # 构建前端并启动服务
+bun run typecheck       # 类型检查 (client + server)
+bun run test            # 运行全部单元测试
 ```
 
-### 随包运行时（Windows 可选目录）
+</details>
 
-| 运行时 | 放置路径 | 说明 |
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    UI["React 19 无限画布<br/>(client/dist)"] -->|HTTP / Action| SRV["Bun 本地服务<br/>(local/server.ts · :3737)"]
+    SRV --> DB[("SQLite + Drizzle<br/>data/app.db")]
+    SRV --> BLOB[("Blob 存储<br/>data/blobs/")]
+    SRV --> FF["ffmpeg / ffprobe<br/>抽帧 · 合成 · 转码 · 实测"]
+
+    SRV -->|Tunnel / 队列| BRIDGE["Muse「YoYo桥」<br/>双槽位云端 Space"]
+    SRV -->|HTTP API :3000| TELA["TelaUi (Tela-Web)<br/>github.com/demon820308/TelaUi"]
+    SRV -->|HTTP / WS| COMFY["ComfyUI<br/>本地 / 局域网工作流"]
+    SRV -->|CLI| AGY["AGY 本地引擎<br/>Nano Banana · 推理"]
+    SRV -->|Headless| GEMINI["Gemini 网页版<br/>独立 Chrome/Edge 档案"]
+```
+
+---
+
+## 核心能力
+
+### 节点与画布工具
+
+| 类别 | 节点 / 工具 | 核心能力 |
 | --- | --- | --- |
-| Bun | `runtime/bun/bun.exe` | 优先使用，缺失时回退系统 `PATH` 或自动安装 |
-| ffmpeg / ffprobe | `runtime/ffmpeg/ffmpeg.exe` + `ffprobe.exe` | 缺失时视频工具节点、海报/代理生成及尺寸实测不可用，其余功能正常 |
-| cloudflared | `runtime/cloudflared/cloudflared.exe` | 用于 `/bridge-admin` 隧道向导建立公网转发 |
+| **内容与生成** | `text` / `image` / `video` / `audio` / `config` | 8 档生图比例（`16:9` ~ `21:9`）、1–30s 视频、多模式提示词组装 |
+| **本地推理节点** | `tela` / `workflow` | 直连 **TelaUi** 模板或 **ComfyUI** 工作流，支持步数 / VRAM 实时进度监控 |
+| **媒体工具链** | `video-frames` / `video-relay` / `audio-extract` / `video-compose` | 首尾帧与宫格抽帧、视频接力、音轨提取与配乐合成 |
+| **图像增强与蒙版** | `prompt-reverse` / `image-mask` / 悬浮工具栏 | 5 种模式提示词逆推、内置蒙版画板、裁剪 / 宫格切分 / 放大 / 换角度 |
+| **工程协作与迁移** | `group` / `sticky-note` / `.yoyo-canvas.zip` | 画布分组便签、整包导入导出、自定义与迁移项目工作目录 |
+
+### 画布 AI Agent 与 Skills
+
+- 支持 **Muse Agent**、**AGY CLI**、**OpenAI 兼容接口**、**Anthropic** 四类后端。
+- 支持 `@` 引用画布节点，自动执行增删改连线、触发生成、分组与保存提示词。
+- 支持多会话历史与 **Skills 沉淀**（从当前画布或对话一键提取可复用 Skill）。
 
 ---
 
-## 生成引擎配置说明
+## 多引擎配置指南
 
-### 1. Muse「YoYo桥」（多账号、双配对槽位与隧道）
+| 引擎 | 适用场景 | 接入方式 | 配套项目 / 入口 |
+| --- | --- | --- | --- |
+| **Tela / TelaUi** | 本地高速视频与图像推理（`t2v` / `i2v` / `still` / `keyframe` / `upscale`） | 本地 HTTP（默认 `:3000`） | [**demon820308/TelaUi**](https://github.com/demon820308/TelaUi) |
+| **Muse「YoYo桥」** | 复用云端 Muse 算力，多账号协同与断线续传 | Cloudflare Tunnel + 队列 | 顶部「YoYo桥设置」 / `/bridge-admin` |
+| **ComfyUI** | 自定义节点流与局域网多机工作流 | HTTP / WebSocket | 顶部「ComfyUI 设置」 |
+| **AGY 本地引擎** | Nano Banana 生图、提示词逆推、画布 Agent | 本地 `agy` CLI | 顶部「AGY 引擎」 |
+| **Gemini 网页版** | 免 API Key 复用 Pro 会员无头串行生图 | 独立 Chrome / Edge 档案 | 顶部「Gemini 网页」 |
 
-本地生成任务写入本地队列后，由独立云端 Space「YoYo桥」（`YoYo桥/`）通过 Cloudflare Named Tunnel 主动拉取并回传结果。
+### 1. Tela / TelaUi（本地视频与图像加速推理）
 
-- **管理入口**：启动后点击顶部「YoYo桥设置」或直接访问 `http://127.0.0.1:3737/bridge-admin`。
-- **双配对槽位与多账号档案**：
-  - 支持 **配对槽位 1 / 槽位 2** 独立管理，可为每个槽位设置自定义名称（`label`）、实时查看在线连接状态（`unpaired` / `connected` / `disconnected`）并支持跨槽位迁移配对。
-  - `data/bridge.json` 最多保存 **8 个** Muse 账号档案（或通过 `YOYO_BRIDGE_TOKEN` 环境变量临时单档案覆盖）。手动切换「当前账号」后，仅当前账号可认领新任务；切换前的在途任务仍允许原桥回送完成。
-- **配对流程**：
-  1. 在 `/bridge-admin` 点击「生成新档案」，当场复制仅显示一次的令牌。
-  2. 使用同页下半区「隧道向导」一键完成 `cloudflared` 安装、授权、建隧道、绑定子域名（如 `yoyo-bridge.<域名>`）、生成 `config.yml`（仅放行 `/bridge/*`，其余 404）并启动服务。
-  3. 在对应 Muse 账号打开「YoYo桥」Space 设置页，填入隧道地址与该档案令牌保存。
-  4. 回到本地管理页将该档案「设为当前」，发起一次 16:9 生图验收即可。
+- **配套仓库**：[**https://github.com/demon820308/TelaUi**](https://github.com/demon820308/TelaUi)
+- **接入步骤**：
+  1. 启动本地 **TelaUi**（Tela-Web，默认监听 `http://127.0.0.1:3000`）。
+  2. 在画布顶部打开「**Tela**」设置弹窗（[`TelaSetupModal.tsx`](client/src/components/TelaSetupModal.tsx)），测试连通性并选择默认生图 / 视频模板。
+  3. 添加「**Tela 模板**」节点（[`TelaNodeBody.tsx`](client/src/components/TelaNodeBody.tsx)），或将媒体节点的本地引擎切换为 `Tela`，即可同步调用内置与用户模板，并在节点内实时查看编码 / 采样 / 解码阶段与显存占用。
+  4. 在 ComfyUI 与 TelaUi 之间切换本地引擎时，系统会自动尝试释放原引擎常驻显存，避免多引擎并发爆显存。
 
-### 2. AGY 本地引擎（Nano Banana 与本地推理）
+### 2. Muse「YoYo桥」（双配对槽位与隧道）
 
-- 点击画布顶部「**AGY 引擎**」打开配置弹窗（[`AgySetupModal.tsx`](file:///g:/YoYo-Local-For-Muse/client/src/components/AgySetupModal.tsx)）：
-  1. 一键部署本机 `agy` CLI 并自动配置工作区信任。
-  2. 一键完成 Google 账号授权登录。
-  3. 选择默认推理模型、测试连接并点击「保存并启用」。
-- 启用后可在节点上切换使用 AGY（Nano Banana 生图、配置节点文本、提示词逆推）或作为画布 Agent 后端。
+- **管理后台**：`http://127.0.0.1:3737/bridge-admin`（配套云端 Space 源码位于 [`YoYo桥/`](YoYo%E6%A1%A5)）。
+- **双配对槽位与多账号**：
+  - 支持 **配对槽位 1 / 槽位 2** 独立管理，可为每个槽位设置自定义备注名（`label`）、实时监测连接状态（`unpaired` / `connected` / `disconnected`）并支持一键跨槽位迁移。
+  - `data/bridge.json` 最多保存 **8 个** Muse 账号档案（或通过 `YOYO_BRIDGE_TOKEN` 临时覆盖）。切换当前账号后，切换前的在途任务仍允许原桥正常回送完成。
+- **配对流程**：在 `/bridge-admin` 生成档案并复制令牌 → 使用内置「隧道向导」一键部署 `cloudflared`（仅放行 `/bridge/*`，其余 404）→ 在云端「YoYo桥」Space 填入隧道地址与令牌 → 设为主槽位并验收。
 
-### 3. Gemini 网页版（Pro 会员无头生图）
+### 3. ComfyUI / AGY / Gemini 网页版
 
-- 点击画布顶部「**Gemini 网页**」打开配置弹窗（[`GeminiWebSetupModal.tsx`](file:///g:/YoYo-Local-For-Muse/client/src/components/GeminiWebSetupModal.tsx)）：
-  - 复用本机已安装的 Chrome / Edge 与独立浏览器档案目录（`data/gemini-web-profile/`），不干扰日常浏览器。
-  - 登录 `gemini.google.com` 并开启开关后，可在生图节点切换使用「Gemini 网页」通道，按需在后台无头拉起浏览器串行完成生图并下载高清原图。
-
-### 4. Tela / TelaUi（本地视频与图像加速推理）
-
-- 配套项目地址：[**https://github.com/demon820308/TelaUi**](https://github.com/demon820308/TelaUi)
-- **配置与使用**：
-  1. 先安装并启动本地 [TelaUi](https://github.com/demon820308/TelaUi)（Tela-Web，默认端口 `http://127.0.0.1:3000`）。
-  2. 在画布顶部点击「**Tela**」打开设置弹窗（[`TelaSetupModal.tsx`](file:///g:/YoYo-Local-For-Muse/client/src/components/TelaSetupModal.tsx)），测试连接并配置默认生图 / 视频模板，启用本地 Tela 引擎。
-  3. 在画布中添加「**Tela 模板**」节点（[`TelaNodeBody.tsx`](file:///g:/YoYo-Local-For-Muse/client/src/components/TelaNodeBody.tsx)），或将普通生图/视频节点的本地引擎切换为 `Tela`，即可调用 TelaUi 的 `t2v`、`i2v`、`still`、`keyframe`、`upscale` 等模板并在节点内实时查看编码/采样/解码阶段、步数与 VRAM 占用。
-  4. 在 ComfyUI 与 TelaUi 之间切换本地引擎时，系统会自动尝试释放原引擎的常驻显存，避免显存冲突。
+- **ComfyUI**：支持本机与局域网 ComfyUI 地址及多工作流目录，配合 `workflow` 节点直接运行自定义工作流。
+- **AGY 本地引擎**：通过 [`AgySetupModal.tsx`](client/src/components/AgySetupModal.tsx) 一键部署 `agy` CLI 并完成 Google 授权。
+- **Gemini 网页版**：通过 [`GeminiWebSetupModal.tsx`](client/src/components/GeminiWebSetupModal.tsx) 复用独立浏览器档案目录（`data/gemini-web-profile/`）串行完成无头生图，不干扰日常浏览器。
 
 ---
 
-## 数据目录（`./data/`，首次启动自动创建）
+## 项目结构与数据目录
+
+<details>
+<summary>代码目录结构</summary>
+
+| 路径 | 职责 |
+| --- | --- |
+| [`client/`](client) | React 19 前端与本地打包脚本 `build-local.mjs` |
+| [`server/`](server) | 核心 Actions（项目 / 画布 / 资产 / 生成分发 / Tela 任务 / 媒体编辑 / 整包迁移） |
+| [`local/`](local) | 本地 HTTP 服务（`app.ts` / `server.ts`）、SQLite/Blob、隧道、TelaUi / ComfyUI / AGY / Gemini / Agent 后端 |
+| [`packages/local-sdk/`](packages/local-sdk) | `@hatch/space-sdk` 本地适配垫片 |
+| [`YoYo桥/`](YoYo%E6%A1%A5) | 配套云端 Muse Space「YoYo桥」源码与部署说明 |
+| [`drizzle/`](drizzle) | SQLite 数据库迁移脚本（`0001–0017`） |
+| [`scripts/`](scripts) | `diagnose.ts`、`smoke-local.ts`、`migrate-package.ts`、`make-fixture-package.ts` |
+
+</details>
+
+<details>
+<summary>运行时数据目录（<code>./data/</code>，首次启动自动创建）</summary>
 
 | 路径 | 用途 |
 | --- | --- |
-| `data/app.db` | SQLite 主数据库（启动按序执行 `drizzle/0001–0017` 迁移） |
+| `data/app.db` | SQLite 主数据库（按序自动执行 `drizzle/0001–0017` 迁移） |
 | `data/blobs/` | 内容寻址 Blob 存储（`objects/<sha256前2位>/<sha256>` + `.meta.json`） |
-| `data/yoyo-canvas-projects/` | 各项目默认工作目录（上传参考、生成成片、工具产物） |
-| `data/bridge.json` | YoYo桥多账号档案与当前激活档案 ID |
-| `data/agy-config.json` | AGY 启用开关、默认模型及各节点选定引擎（`nodeEngines`） |
-| `data/tela-config.json` | TelaUi（Tela-Web）地址、启用开关、默认模板及当前本地引擎（`comfyui` / `tela`） |
-| `data/gemini-web-config.json` | Gemini 网页版生图启用开关 |
-| `data/gemini-web-profile/` | Gemini 网页版独立浏览器用户数据目录 |
-| `data/agent-config.json` | 画布 Agent 模型配置与激活配置（API Key 仅脱敏下发给前端） |
-| `data/agent-history/` | 画布 Agent 对话历史与 Skills 存储 |
-| `data/tunnel.json` / `data/custom-project-dirs.json` | 隧道向导状态 / 自定义项目目录登记 |
-| `data/exports/`、`data/imports/` | `.yoyo-canvas.zip` 项目包导出与导入暂存 |
+| `data/yoyo-canvas-projects/` | 各项目默认工作目录（参考素材、成片输出、工具产物） |
+| `data/bridge.json` / `data/tunnel.json` | YoYo桥多账号档案与 Cloudflare 隧道配置 |
+| `data/tela-config.json` | TelaUi 地址、启用开关、默认模板与当前本地引擎（`comfyui` / `tela`） |
+| `data/agy-config.json` / `data/gemini-web-config.json` | AGY 与 Gemini 网页版配置 |
+| `data/agent-config.json` / `data/agent-history/` | 画布 Agent 模型配置（API Key 仅脱敏下发）与对话/Skills 历史 |
+| `data/exports/` / `data/imports/` | `.yoyo-canvas.zip` 项目整包导入导出暂存 |
 
----
+</details>
 
-## 存量项目迁移
+### 存量项目迁移
 
-1. 在云端或另一套 YoYo画布中打开项目菜单 →「导出项目包」（`.yoyo-canvas.zip`）。
-2. 在本地画布直接通过左上角菜单「导入项目包」，或使用命令行脚本迁移到 `./data`：
-   ```bash
-   bun scripts/migrate-package.ts <项目包路径.zip>
-   ```
-
----
-
-## 目录结构
-
-| 路径 | 说明 |
-| --- | --- |
-| [`client/`](file:///g:/YoYo-Local-For-Muse/client) | React 19 前端与本地打包脚本 `build-local.mjs` |
-| [`server/`](file:///g:/YoYo-Local-For-Muse/server) | 画布核心 Actions（projects / graph / assets / prompts / generation / generation-records / media-edit / package）与特权实现 |
-| [`local/`](file:///g:/YoYo-Local-For-Muse/local) | 本地 HTTP 服务（`app.ts` / `server.ts`）、SDK 垫片上下文（`ctx.ts`）、SQLite/Blob、桥管理与隧道、AGY、Gemini Web、Agent 后端 |
-| [`packages/local-sdk/`](file:///g:/YoYo-Local-For-Muse/packages/local-sdk) | `@hatch/space-sdk` 本地适配垫片 |
-| [`YoYo桥/`](file:///g:/YoYo-Local-For-Muse/YoYo桥) | 配套云端 Muse Space「YoYo桥」源码与部署文档 |
-| [`drizzle/`](file:///g:/YoYo-Local-For-Muse/drizzle) | 数据库迁移脚本 `0001–0017` |
-| [`scripts/`](file:///g:/YoYo-Local-For-Muse/scripts) | `diagnose.ts`、`smoke-local.ts`、`migrate-package.ts`、`make-fixture-package.ts` |
+```bash
+# 方式一：在画布左上角菜单直接点击「导入项目包」选择 .yoyo-canvas.zip
+# 方式二：命令行导入至 ./data
+bun scripts/migrate-package.ts <项目包路径.zip>
+```
 
 ---
 
 ## 环境变量与安全边界
 
-- `YOYO_LOCAL_HOST`（默认 `127.0.0.1`）：⚠️ 画布接口、`/agy/*`、`/gemini-web/*`、`/agent/*` 与 `/bridge-admin` 均**无登录口令**，切勿在未做隔离的情况下绑定到 `0.0.0.0` 暴露给局域网或公网。
-- `YOYO_LOCAL_PORT`（默认 `3737`）：修改本地服务监听端口。
-- `YOYO_LOCAL_ROOT`：指定数据根目录（默认项目下的 `./data`）。
-- `YOYO_BRIDGE_TOKEN`：临时桥令牌覆盖（存在时接管 `data/bridge.json`）。
-- `FFMPEG_PATH` / `FFPROBE_PATH`：覆盖随包或系统 `ffmpeg` / `ffprobe` 可执行文件路径。
-- 本地视频比例 `auto` 统一按 `16:9`（`1280x720`）组装生成报文，确保桥侧按确切尺寸执行不退单。
-- 本地服务 `ctx.invalidateQueries` 为空实现，多浏览器标签页同时打开时需等待各页自身轮询或手动刷新同步。
+> [!WARNING]
+> 本地接口、`/tela/*`、`/agy/*`、`/gemini-web/*`、`/agent/*` 与 `/bridge-admin` **均无登录鉴权**。`YOYO_LOCAL_HOST` 默认绑定 `127.0.0.1`，切勿在未做反向代理鉴权的情况下改为 `0.0.0.0` 直接暴露给局域网或公网。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `YOYO_LOCAL_HOST` | `127.0.0.1` | 本地 HTTP 服务监听地址 |
+| `YOYO_LOCAL_PORT` | `3737` | 本地 HTTP 服务监听端口 |
+| `YOYO_LOCAL_ROOT` | `./data` | 数据与媒体持久化根目录 |
+| `YOYO_TELA_URL` | `http://127.0.0.1:3000` | 覆盖 `data/tela-config.json` 中的 TelaUi 服务地址 |
+| `YOYO_BRIDGE_TOKEN` | — | 临时单档案桥令牌覆盖 |
+| `FFMPEG_PATH` / `FFPROBE_PATH` | 随包或系统 `PATH` | 自定义 `ffmpeg` / `ffprobe` 可执行文件路径 |
