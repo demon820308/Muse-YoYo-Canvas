@@ -1,0 +1,123 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck & Test
+        run: |
+          bun run typecheck
+          bun run test
+
+      - name: Build client
+        run: bun run build:client
+
+      - name: Download portable runtimes (Bun, FFmpeg, cloudflared)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "runtime/bun", "runtime/ffmpeg", "runtime/cloudflared" | Out-Null
+
+          # 1. Bun (reuse exact version installed by setup-bun)
+          $bunExe = (Get-Command bun.exe).Source
+          Copy-Item -Force $bunExe "runtime/bun/bun.exe"
+
+          # 2. FFmpeg + FFprobe static Windows x64 build
+          $ffZip = "$env:RUNNER_TEMP/ffmpeg-release-essentials.zip"
+          $ffDir = "$env:RUNNER_TEMP/ffmpeg-extract"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $ffZip
+          Expand-Archive -Path $ffZip -DestinationPath $ffDir -Force
+          $ffBin = Get-ChildItem -Path $ffDir -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1 -ExpandProperty DirectoryName
+          if (-not $ffBin) { throw "ffmpeg.exe not found in archive" }
+          Copy-Item -Force (Join-Path $ffBin "ffmpeg.exe") "runtime/ffmpeg/ffmpeg.exe"
+          Copy-Item -Force (Join-Path $ffBin "ffprobe.exe") "runtime/ffmpeg/ffprobe.exe"
+
+          # 3. cloudflared (for optional /bridge-admin tunnel)
+          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "runtime/cloudflared/cloudflared.exe"
+
+      - name: Stage portable package & smoke check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $stageRoot = "$env:RUNNER_TEMP/stage/YoYo-Canvas-Local"
+          if (Test-Path "$env:RUNNER_TEMP/stage") { Remove-Item -Recurse -Force "$env:RUNNER_TEMP/stage" }
+          New-Item -ItemType Directory -Force -Path $stageRoot | Out-Null
+
+          $files = @(
+            "package.json", "bun.lock", "bunfig.toml", "tsconfig.base.json",
+            "README.md", "icon.webp",
+            "start.bat", "stop.bat", "diagnose.bat", "backup.bat", "start.sh"
+          )
+          foreach ($f in $files) {
+            if (Test-Path $f) { Copy-Item -Force $f $stageRoot }
+          }
+
+          $dirs = @("local", "server", "packages", "drizzle", "scripts", "runtime", "node_modules")
+          foreach ($d in $dirs) {
+            if (Test-Path $d) {
+              Copy-Item -Recurse -Force $d (Join-Path $stageRoot $d)
+            }
+          }
+
+          New-Item -ItemType Directory -Force -Path (Join-Path $stageRoot "client") | Out-Null
+          Copy-Item -Recurse -Force "client/dist" (Join-Path $stageRoot "client/dist")
+          if (Test-Path "runtime/cloudflared/config.example.yml") {
+            Copy-Item -Force "runtime/cloudflared/config.example.yml" (Join-Path $stageRoot "runtime/cloudflared/config.example.yml")
+          }
+
+          # Smoke check bundled binaries and entrypoints
+          & (Join-Path $stageRoot "runtime/bun/bun.exe") --version
+          & (Join-Path $stageRoot "runtime/ffmpeg/ffmpeg.exe") -version | Select-Object -First 1
+          & (Join-Path $stageRoot "runtime/cloudflared/cloudflared.exe") --version
+          if (-not (Test-Path (Join-Path $stageRoot "client/dist/index.html"))) { throw "Missing client/dist/index.html" }
+          if (-not (Test-Path (Join-Path $stageRoot "local/server.ts"))) { throw "Missing local/server.ts" }
+
+          $zipName = "YoYo-Canvas-Local-$tag-win-x64.zip"
+          $zipPath = Join-Path $PWD $zipName
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Push-Location "$env:RUNNER_TEMP/stage"
+          7z a -tzip -mx=5 $zipPath "YoYo-Canvas-Local"
+          Pop-Location
+          if ($LASTEXITCODE -ne 0) { throw "7z packaging failed" }
+
+          "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "YoYo Canvas Local ${{ env.RELEASE_TAG }}"
+          generate_release_notes: true
+          body: |
+            ### 普通用户使用说明（Windows x64 解压即用版）
+            1. 下载下方附件 `${{ env.ZIP_NAME }}` 并解压到任意英文路径目录。
+            2. 双击 `start.bat` 即可自动启动服务并打开浏览器（`http://127.0.0.1:3737`）。
+            3. 已内置 Bun、FFmpeg/FFprobe、cloudflared 与预构建前端，无需额外安装运行环境。
+          files: ${{ env.ZIP_NAME }}
