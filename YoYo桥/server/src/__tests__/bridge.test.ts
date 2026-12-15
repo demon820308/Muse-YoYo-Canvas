@@ -14,17 +14,27 @@ import type { Ctx } from "@hatch/space-sdk";
 import { Contracts } from "@space/privileged";
 import * as schema from "../schema";
 import {
+AUTH_FAILURE_LIMIT,
+AUTH_PAUSE_MS,
 CONNECTION_ONLINE_WINDOW_MS,
 acquireSyncLease,
+authPaused,
+clearAuthBackoff,
+clearSlotError,
 configIdForSlot,
 countBridgeJobsByStatus,
 effectivePairingId,
 getBridgeConfig,
 getBridgeJob,
+getPairingHealth,
 insertBridgeJob,
 maskBridgeToken,
 pairingConnection,
 pairingIdForSlot,
+parseRecentErrors,
+recordAuthFailure,
+recordSlotError,
+recordSlotOnline,
 releaseSyncLease,
 slotOfPairingId,
 transitionBridgeJob,
@@ -35,6 +45,7 @@ type PairingSlot,
 import {
 BridgeAuthError,
 BridgeUnreachableError,
+bridgeErrorKind,
 createBridgeTransport,
 normalizeBridgeBaseUrl,
 type BridgeTransport,
@@ -54,7 +65,10 @@ type ParsedTaskPayload,
 } from "../bridge-executor";
 import {
 ORPHANED_QUEUED_ERROR,
+STALE_WORKING_ERROR,
+STALE_WORKING_MS,
 reconcileOrphanedQueued,
+settleStaleWorking,
 zeroCounts,
 } from "../bridge-deliver";
 import { Actions } from "../actions";
@@ -107,6 +121,7 @@ describe("迁移建表", () => {
     const names = tables.map((t) => t.name);
     expect(names).toContain("bridge_config");
     expect(names).toContain("bridge_jobs");
+    expect(names).toContain("bridge_backups");
     expect(names).not.toContain("entries");
     const jobCols = (
       sqlite.query("PRAGMA table_info(bridge_jobs)").all() as { name: string }[]
@@ -123,9 +138,19 @@ describe("迁移建表", () => {
     const configCols = (
       sqlite.query("PRAGMA table_info(bridge_config)").all() as { name: string }[]
     ).map((c) => c.name);
+    const backupCols = (
+      sqlite.query("PRAGMA table_info(bridge_backups)").all() as { name: string }[]
+    ).map((c) => c.name);
+    expect(backupCols).toEqual(["id", "created_at", "payload"]);
     for (const col of [
       "id", "label", "base_url", "token", "last_online_at", "last_error",
       "last_error_at", "sync_lease_until", "sync_lease_owner", "updated_at",
+    ]) {
+      expect(configCols).toContain(col);
+    }
+    // 0005 加、0007 删、0008 重新加回的三列（401 退避 + 错误历史）
+    for (const col of [
+      "consecutive_auth_failures", "auth_paused_until", "recent_errors",
     ]) {
       expect(configCols).toContain(col);
     }
@@ -456,6 +481,45 @@ describe("transport", () => {
       BridgeUnreachableError,
     );
   });
+  test("HTTP 5xx（530 隧道断开等）→ Unreachable 且文案不变，历史分类为连接", async () => {
+    const tunnelDown = createBridgeTransport({
+      baseUrl: "https://local.example",
+      token: "t",
+      fetchImpl: async () => new Response("error 530", { status: 530 }),
+    });
+    const err530 = await tunnelDown.getPending().catch((e: unknown) => e);
+    expect(err530).toBeInstanceOf(BridgeUnreachableError);
+    expect(err530).not.toBeInstanceOf(BridgeAuthError);
+    expect(bridgeErrorKind(err530)).toBe("unreachable");
+    expect((err530 as Error).message).toBe(
+      "本地桥 /bridge/pending 返回 530",
+    );
+
+    // 其余出站方法的 5xx 同样归不可达
+    const gateway = createBridgeTransport({
+      baseUrl: "https://local.example",
+      token: "t",
+      fetchImpl: async () => new Response("bad gateway", { status: 502 }),
+    });
+    const errAck = await gateway.ackClaim("job-1").catch((e: unknown) => e);
+    expect(errAck).toBeInstanceOf(BridgeUnreachableError);
+    const errFail = await gateway.postFail("job-1", "x").catch((e: unknown) => e);
+    expect(errFail).toBeInstanceOf(BridgeUnreachableError);
+    const errText = await gateway
+      .postResultText("job-1", "x")
+      .catch((e: unknown) => e);
+    expect(errText).toBeInstanceOf(BridgeUnreachableError);
+    const errMedia = await gateway
+      .postResultMedia("job-1", {
+        fileName: "r.png",
+        contentType: "image/png",
+        bytes: new Uint8Array(3),
+      })
+      .catch((e: unknown) => e);
+    expect(errMedia).toBeInstanceOf(BridgeUnreachableError);
+    expect(bridgeErrorKind(new BridgeAuthError("x"))).toBe("auth");
+    expect(bridgeErrorKind(new Error("x"))).toBe("other");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -468,6 +532,8 @@ type FakeCalls = {
   media: { prompt: string; opts: unknown }[];
   inference: { prompt: string; opts: Record<string, unknown> }[];
   spawn: { message: string; opts: Record<string, unknown> }[];
+  /** ctx.invalidateQueries() 调用次数：同步空转轮次绝不许通知页面。 */
+  invalidate: number;
 };
 
 function makeFakeCtx(
@@ -479,7 +545,13 @@ function makeFakeCtx(
     spawnOk?: boolean;
   } = {},
 ): { ctx: Ctx; calls: FakeCalls } {
-  const calls: FakeCalls = { priv: [], media: [], inference: [], spawn: [] };
+  const calls: FakeCalls = {
+    priv: [],
+    media: [],
+    inference: [],
+    spawn: [],
+    invalidate: 0,
+  };
   const readFile = overrides.readFile ?? {
     dataBase64: Buffer.from("img").toString("base64"),
     sizeBytes: 3,
@@ -493,7 +565,9 @@ function makeFakeCtx(
   const ctx = {
     db: () => db,
     spaceDir: "/tmp/fake-space",
-    invalidateQueries: () => {},
+    invalidateQueries: () => {
+      calls.invalidate += 1;
+    },
     executePrivileged: async (contract: unknown, args: Record<string, unknown>) => {
       if (contract === Contracts.ensureJobDir) {
         calls.priv.push({ name: "ensureJobDir", args });
@@ -849,6 +923,7 @@ describe("对账：本地已取消的 queued 孤儿行", () => {
       expect(row?.error).toBe(ORPHANED_QUEUED_ERROR);
       expect(zeroCounts()).toEqual({
         claimed: 0, dispatched: 0, delivered: 0, cleaned: 0, failed: 0,
+        expired: 0,
       });
     } finally {
       server.stop(true);
@@ -869,10 +944,271 @@ describe("同步空转", () => {
       delivered: 0,
       cleaned: 0,
       failed: 0,
+      expired: 0,
     });
     const fast = await Actions.bridgeFastSync.handler(ctx, {});
     expect(fast.status).toBe("skipped");
     expect(fast.reason).toBe("not_configured");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 同步失效通知：只有真改变了页面显示状态的轮次才 invalidateQueries。
+// 两个同步定时任务都是 5 秒一轮，空转轮次若也通知，服务端失效
+// 会绕过页面自己的放慢轮询，每 5 秒强制整页重拉重渲染（整页一闪）。
+// ---------------------------------------------------------------------------
+
+describe("同步失效通知", () => {
+  test("已配对但无在途任务：快同步空手回 skipped/no_change 且不通知页面", async () => {
+    const { db } = makeDb();
+    await updateBridgeConfig(db, 1, {
+      baseUrl: deadLocalUrl(),
+      token: "tok-dead",
+      lastOnlineAt: Date.now() - 3_600_000,
+      lastError: "本地桥不可达：旧错误",
+      lastErrorAt: Date.now() - 5_000,
+    });
+    const { ctx, calls } = makeFakeCtx(db);
+    for (let round = 0; round < 3; round += 1) {
+      const res = await Actions.bridgeFastSync.handler(ctx, {});
+      expect(res.status).toBe("skipped");
+      expect(res.reason).toBe("no_change");
+      expect(res.claimed + res.dispatched + res.delivered).toBe(0);
+    }
+    expect(calls.invalidate).toBe(0);
+  });
+
+  test("全量轮连接成功但无任务无变化不通知；连接恢复（翻转+错误清除）通知一次", async () => {
+    const { db } = makeDb();
+    const server = makeFakeLocalServer({ failPosts: [] });
+    try {
+      await updateBridgeConfig(db, 1, {
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        token: "tok-live",
+        lastOnlineAt: Date.now(),
+        lastError: null,
+        lastErrorAt: null,
+      });
+      const { ctx, calls } = makeFakeCtx(db);
+      // 已连接、无新任务：只刷新 lastOnlineAt 心跳，不算显示变化
+      const idle = await Actions.bridgeSync.handler(ctx, {});
+      expect(idle.status).toBe("ok");
+      expect(calls.invalidate).toBe(0);
+      // 模拟断线已久后恢复：连接翻转 + 错误文本清除 → 通知一次
+      await updateBridgeConfig(db, 1, {
+        lastOnlineAt: Date.now() - 3_600_000,
+        lastError: "本地桥不可达：旧错误",
+        lastErrorAt: Date.now() - 60_000,
+      });
+      const recovered = await Actions.bridgeSync.handler(ctx, {});
+      expect(recovered.status).toBe("ok");
+      expect(calls.invalidate).toBe(1);
+      // 恢复后继续空转：不再通知
+      const idleAgain = await Actions.bridgeSync.handler(ctx, {});
+      expect(idleAgain.status).toBe("ok");
+      expect(calls.invalidate).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("全量轮不可达：错误文本首次出现通知一次，同文重复不再通知", async () => {
+    const { db } = makeDb();
+    await updateBridgeConfig(db, 1, {
+      baseUrl: deadLocalUrl(),
+      token: "tok-dead",
+      lastOnlineAt: Date.now() - 3_600_000,
+      lastError: null,
+      lastErrorAt: null,
+    });
+    const { ctx, calls } = makeFakeCtx(db);
+    const first = await Actions.bridgeSync.handler(ctx, {});
+    expect(first.status).toBe("skipped");
+    expect(first.reason).toBe("local_unreachable");
+    expect(calls.invalidate).toBe(1);
+    const firstErrorAt = (await getBridgeConfig(db, 1)).lastErrorAt;
+    expect(firstErrorAt).not.toBeNull();
+    // 同一条错误连着失败：写侧去抖，lastErrorAt 停在首次出现
+    // 的时刻不重写，显示没变，不通知页面。
+    for (let round = 0; round < 2; round += 1) {
+      const again = await Actions.bridgeSync.handler(ctx, {});
+      expect(again.status).toBe("skipped");
+      expect(again.reason).toBe("local_unreachable");
+    }
+    expect((await getBridgeConfig(db, 1)).lastErrorAt).toBe(firstErrorAt);
+    expect(calls.invalidate).toBe(1);
+  });
+
+  test("快同步真回送了任务才通知；回送完再空转不通知", async () => {
+    const { db } = makeDb();
+    const failPosts: string[] = [];
+    const server = makeFakeLocalServer({ failPosts });
+    try {
+      await updateBridgeConfig(db, 1, {
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        token: "tok-live",
+      });
+      await insertJob(db, "fail-notify", "text", { prompt: "x" }, 1);
+      await transitionBridgeJob(db, "fail-notify", ["queued"], "failed", {
+        error: "生成失败",
+      });
+      const { ctx, calls } = makeFakeCtx(db);
+      const res = await Actions.bridgeFastSync.handler(ctx, {});
+      expect(res.status).toBe("ok");
+      expect(res.delivered).toBe(1);
+      expect(failPosts).toEqual(["fail-notify"]);
+      expect(calls.invalidate).toBe(1);
+      const idle = await Actions.bridgeFastSync.handler(ctx, {});
+      expect(idle.status).toBe("skipped");
+      expect(idle.reason).toBe("no_change");
+      expect(calls.invalidate).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 源头修抖动：槽位错误状态写侧去抖。同一条错误连着失败多少轮都只记
+// 首次出现的时刻，整行不重写；成功轮次在整轮无错误时才在轮末清除
+// 错误状态，claim/回送错误连败时不被「先清后记」刷出新时刻。
+// ---------------------------------------------------------------------------
+
+describe("源头修抖动：recordSlotError / clearSlotError / recordSlotOnline", () => {
+  test("同文重复不写行：lastErrorAt 与 updatedAt 都停在首次", async () => {
+    const { db } = makeDb();
+    const t0 = 1_700_000_000_000;
+    expect(await recordSlotError(db, 1, "unreachable", "本地桥不可达（HTTP 530）", t0)).toBe(
+      true,
+    );
+    const first = await getBridgeConfig(db, 1);
+    expect(first.lastError).toBe("本地桥不可达（HTTP 530）");
+    expect(first.lastErrorAt).toBe(t0);
+    // 之后每 5 秒一轮同文失败：全部 no-op，整行不动。
+    for (let round = 1; round <= 12; round += 1) {
+      expect(
+        await recordSlotError(
+          db,
+          1,
+          "unreachable",
+          "本地桥不可达（HTTP 530）",
+          t0 + round * 5_000,
+        ),
+      ).toBe(false);
+    }
+    const after = await getBridgeConfig(db, 1);
+    expect(after.lastErrorAt).toBe(t0);
+    expect(after.updatedAt).toBe(first.updatedAt);
+    // 另一槽位不受影响。
+    expect((await getBridgeConfig(db, 2)).lastError).toBeNull();
+  });
+
+  test("新文本记新时刻；清除后再同文是新错误、记新时刻", async () => {
+    const { db } = makeDb();
+    const t0 = 1_700_000_000_000;
+    await recordSlotError(db, 1, "unreachable", "错误甲", t0);
+    expect(await recordSlotError(db, 1, "unreachable", "错误乙", t0 + 5_000)).toBe(true);
+    let config = await getBridgeConfig(db, 1);
+    expect(config.lastError).toBe("错误乙");
+    expect(config.lastErrorAt).toBe(t0 + 5_000);
+    // 恢复清除；已清除时再清是 no-op。
+    expect(await clearSlotError(db, 1)).toBe(true);
+    config = await getBridgeConfig(db, 1);
+    expect(config.lastError).toBeNull();
+    expect(config.lastErrorAt).toBeNull();
+    const clearedUpdatedAt = config.updatedAt;
+    expect(await clearSlotError(db, 1)).toBe(false);
+    expect((await getBridgeConfig(db, 1)).updatedAt).toBe(clearedUpdatedAt);
+    // 清除后同一文本再出现：新一轮错误状态，记新时刻。
+    expect(await recordSlotError(db, 1, "unreachable", "错误乙", t0 + 60_000)).toBe(true);
+    expect((await getBridgeConfig(db, 1)).lastErrorAt).toBe(t0 + 60_000);
+  });
+
+  test("同文但时刻缺失（存量不一致行）补记时刻", async () => {
+    const { db } = makeDb();
+    await updateBridgeConfig(db, 1, {
+      lastError: "旧错误",
+      lastErrorAt: null,
+    });
+    const t0 = 1_700_000_000_000;
+    expect(await recordSlotError(db, 1, "unreachable", "旧错误", t0)).toBe(true);
+    expect((await getBridgeConfig(db, 1)).lastErrorAt).toBe(t0);
+  });
+
+  test("recordSlotOnline 只动心跳，不清错误状态", async () => {
+    const { db } = makeDb();
+    const t0 = 1_700_000_000_000;
+    await recordSlotError(db, 1, "unreachable", "claim 失败", t0);
+    await recordSlotOnline(db, 1, t0 + 5_000);
+    const config = await getBridgeConfig(db, 1);
+    expect(config.lastOnlineAt).toBe(t0 + 5_000);
+    expect(config.lastError).toBe("claim 失败");
+    expect(config.lastErrorAt).toBe(t0);
+  });
+
+  test("claim 连败（ack 500）多轮：错误时刻不抖、不重复通知；恢复后轮末清错误", async () => {
+    const { db } = makeDb();
+    let ackFails = true;
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/bridge/pending") {
+          return jsonResponse({
+            jobs: ackFails
+              ? [
+                  {
+                    jobId: "ack-fail-job",
+                    kind: "text",
+                    projectId: "lp",
+                    nodeId: "ln",
+                    payload: { prompt: "x" },
+                  },
+                ]
+              : [],
+          });
+        }
+        if (url.pathname === "/bridge/ack-claim") {
+          return ackFails
+            ? new Response("boom", { status: 500 })
+            : jsonResponse({ status: "ok" });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    try {
+      await updateBridgeConfig(db, 1, {
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        token: "tok-ack-123",
+      });
+      const { ctx, calls } = makeFakeCtx(db);
+      const first = await Actions.bridgeSync.handler(ctx, {});
+      expect(first.status).toBe("ok");
+      const firstConfig = await getBridgeConfig(db, 1);
+      expect(firstConfig.lastError).toContain("ack-claim");
+      expect(firstConfig.lastErrorAt).not.toBeNull();
+      const invalidateAfterFirst = calls.invalidate;
+      // 后续轮次 getPending 成功（心跳前进）但 ack 同文连败：
+      // 错误状态不被先清后记，时刻停在首次，页面不被重复通知。
+      for (let round = 0; round < 3; round += 1) {
+        const again = await Actions.bridgeSync.handler(ctx, {});
+        expect(again.status).toBe("ok");
+      }
+      const after = await getBridgeConfig(db, 1);
+      expect(after.lastError).toBe(firstConfig.lastError);
+      expect(after.lastErrorAt).toBe(firstConfig.lastErrorAt);
+      expect(calls.invalidate).toBe(invalidateAfterFirst);
+      // 恢复：pending 为空、整轮无错误 → 轮末清错误状态并通知一次。
+      ackFails = false;
+      const recovered = await Actions.bridgeSync.handler(ctx, {});
+      expect(recovered.status).toBe("ok");
+      const cleared = await getBridgeConfig(db, 1);
+      expect(cleared.lastError).toBeNull();
+      expect(cleared.lastErrorAt).toBeNull();
+      expect(calls.invalidate).toBe(invalidateAfterFirst + 1);
+    } finally {
+      server.stop(true);
+    }
   });
 });
 
@@ -884,31 +1220,35 @@ describe("双配对：bridgeSetConfig 按槽位作用", () => {
   test("保存与清除只作用于目标槽位；缺省 slot 兼容旧调用走槽位 1", async () => {
     const { db } = makeDb();
     const { ctx } = makeFakeCtx(db);
+    // 保存会探活：用死地址（不可达保存带警告），不走真网络。
+    const url1 = deadLocalUrl();
+    const url2 = deadLocalUrl();
+    const url2b = deadLocalUrl();
     // 旧调用（无 slot）→ 槽位 1
     const saved1 = await Actions.bridgeSetConfig.handler(ctx, {
-      baseUrl: "https://one.example",
+      baseUrl: url1,
       token: "tok-one-123",
     });
     expect(saved1.slot).toBe(1);
     expect(saved1.configured).toBe(true);
     // 槽位 2 独立保存
     const saved2 = await Actions.bridgeSetConfig.handler(ctx, {
-      baseUrl: "https://two.example",
+      baseUrl: url2,
       token: "tok-two-456",
       slot: 2,
     });
     expect(saved2.slot).toBe(2);
-    expect(saved2.baseUrl).toBe("https://two.example");
+    expect(saved2.baseUrl).toBe(url2);
     expect(saved2.tokenMasked).toBe("tok••••56");
-    expect((await getBridgeConfig(db, 1)).baseUrl).toBe("https://one.example");
+    expect((await getBridgeConfig(db, 1)).baseUrl).toBe(url1);
     expect((await getBridgeConfig(db, 1)).token).toBe("tok-one-123");
     expect((await getBridgeConfig(db, 2)).token).toBe("tok-two-456");
     // 令牌留空 = 不改该槽位令牌
     await Actions.bridgeSetConfig.handler(ctx, {
-      baseUrl: "https://two-b.example",
+      baseUrl: url2b,
       slot: 2,
     });
-    expect((await getBridgeConfig(db, 2)).baseUrl).toBe("https://two-b.example");
+    expect((await getBridgeConfig(db, 2)).baseUrl).toBe(url2b);
     expect((await getBridgeConfig(db, 2)).token).toBe("tok-two-456");
     // 清除槽位 2 不影响槽位 1
     const cleared = await Actions.bridgeSetConfig.handler(ctx, {
@@ -919,7 +1259,7 @@ describe("双配对：bridgeSetConfig 按槽位作用", () => {
     expect(cleared.configured).toBe(false);
     expect((await getBridgeConfig(db, 2)).baseUrl).toBe("");
     expect((await getBridgeConfig(db, 2)).token).toBe("");
-    expect((await getBridgeConfig(db, 1)).baseUrl).toBe("https://one.example");
+    expect((await getBridgeConfig(db, 1)).baseUrl).toBe(url1);
     expect((await getBridgeConfig(db, 1)).token).toBe("tok-one-123");
   });
 
@@ -984,6 +1324,55 @@ function makeFakeLocalServer(opts: {
       return new Response("not found", { status: 404 });
     },
   });
+}
+
+/** 假本地桥端（带令牌校验）：opts.token 给定时 x-bridge-token
+ * 不符回 401；记录每次请求路径与 fail 回送，供恢复探活等
+ * 测试断言「发了几次请求、回送了哪单」。 */
+function makeFakeBridgeServer(
+  opts: {
+    token?: string;
+    pendingJobs?: unknown[];
+    failPosts?: string[];
+    requests?: string[];
+  } = {},
+) {
+  return Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      opts.requests?.push(url.pathname);
+      if (
+        opts.token !== undefined &&
+        req.headers.get("x-bridge-token") !== opts.token
+      ) {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      if (url.pathname === "/bridge/pending") {
+        return jsonResponse({ jobs: opts.pendingJobs ?? [] });
+      }
+      if (url.pathname === "/bridge/ack-claim") {
+        return jsonResponse({ status: "ok" });
+      }
+      if (url.pathname === "/bridge/result") {
+        return jsonResponse({ status: "done" });
+      }
+      if (url.pathname === "/bridge/fail") {
+        const body = (await req.json()) as { jobId?: string };
+        opts.failPosts?.push(body.jobId ?? "");
+        return jsonResponse({ status: "ok" });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+}
+
+/** 占一个端口再释放，得到一个确定没人监听的死地址。 */
+function deadLocalUrl(): string {
+  const dead = Bun.serve({ port: 0, fetch: () => new Response("x") });
+  const port = dead.port;
+  dead.stop(true);
+  return `http://127.0.0.1:${port}`;
 }
 
 describe("双配对：在途回送按所属槽位路由", () => {
@@ -1201,7 +1590,7 @@ describe("配对改名：label 按槽位独立", () => {
     const { ctx } = makeFakeCtx(db);
     // 槽位 1：配对保存时一并改名，首尾空白保存时去掉
     const saved1 = await Actions.bridgeSetConfig.handler(ctx, {
-      baseUrl: "https://one.example",
+      baseUrl: deadLocalUrl(),
       token: "tok-one-123",
       label: "  家里电脑  ",
     });
@@ -1227,31 +1616,32 @@ describe("配对改名：label 按槽位独立", () => {
   test("不带 label 的保存不动已有名字；传空 label 清掉名字恢复缺省", async () => {
     const { db } = makeDb();
     const { ctx } = makeFakeCtx(db);
+    const urlB = deadLocalUrl();
     await Actions.bridgeSetConfig.handler(ctx, {
-      baseUrl: "https://one.example",
+      baseUrl: deadLocalUrl(),
       token: "tok-one-123",
       label: "旧名字",
     });
     // 改地址不带 label → 名字保留
     await Actions.bridgeSetConfig.handler(ctx, {
-      baseUrl: "https://one-b.example",
+      baseUrl: urlB,
     });
-    expect((await getBridgeConfig(db, 1)).baseUrl).toBe("https://one-b.example");
+    expect((await getBridgeConfig(db, 1)).baseUrl).toBe(urlB);
     expect((await getBridgeConfig(db, 1)).label).toBe("旧名字");
     // 传空字符串 label → 名字清掉（显示名回落缺省「配对 1」）
     const cleared = await Actions.bridgeSetConfig.handler(ctx, {
-      baseUrl: "https://one-b.example",
+      baseUrl: urlB,
       label: "",
     });
     expect(cleared.label).toBe("");
     expect((await getBridgeConfig(db, 1)).label).toBe("");
     // 纯空白 label 同样清掉
     await Actions.bridgeSetConfig.handler(ctx, {
-      baseUrl: "https://one-b.example",
+      baseUrl: urlB,
       label: "临时名",
     });
     await Actions.bridgeSetConfig.handler(ctx, {
-      baseUrl: "https://one-b.example",
+      baseUrl: urlB,
       label: "   ",
     });
     expect((await getBridgeConfig(db, 1)).label).toBe("");
@@ -1260,13 +1650,14 @@ describe("配对改名：label 按槽位独立", () => {
   test("clear 清除配对时名字一并清掉，另一槽位的名字不受影响", async () => {
     const { db } = makeDb();
     const { ctx } = makeFakeCtx(db);
+    const url2 = deadLocalUrl();
     await Actions.bridgeSetConfig.handler(ctx, {
-      baseUrl: "https://one.example",
+      baseUrl: deadLocalUrl(),
       token: "tok-one-123",
       label: "名字一",
     });
     await Actions.bridgeSetConfig.handler(ctx, {
-      baseUrl: "https://two.example",
+      baseUrl: url2,
       token: "tok-two-456",
       label: "名字二",
       slot: 2,
@@ -1283,7 +1674,7 @@ describe("配对改名：label 按槽位独立", () => {
     expect(slot1.token).toBe("");
     const slot2 = await getBridgeConfig(db, 2);
     expect(slot2.label).toBe("名字二");
-    expect(slot2.baseUrl).toBe("https://two.example");
+    expect(slot2.baseUrl).toBe(url2);
   });
 
   test("迁移时名字跟随配对：目标拿到源的名字，源名字清掉", async () => {
@@ -1390,5 +1781,612 @@ describe("连接状态：pairingConnection 判定", () => {
     await updateBridgeConfig(db, 2, { baseUrl: "", token: "" });
     const status2 = await Actions.bridgeStatus.handler(ctx, {});
     expect(status2.pairings[1]?.connection).toBe("unpaired");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 配对配置备份（空间数据库内记录）
+// ---------------------------------------------------------------------------
+
+describe("配对配置备份：建记录快照、列表摘要、逐槽探活恢复、删除、10 条上限", () => {
+  test("建备份快照内容正确：含明文令牌与名称，未配对槽位记为空地址", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    await updateBridgeConfig(db, 1, {
+      label: "家里电脑",
+      baseUrl: "https://one.example",
+      token: "tok-plain-1",
+    });
+    await updateBridgeConfig(db, 2, { label: "公司画布" });
+    const res = await Actions.bridgeCreateBackup.handler(ctx, {});
+    expect(res.id).toBeTruthy();
+    expect(Number.isNaN(Date.parse(res.createdAt))).toBe(false);
+    const rows = await db.select().from(schema.bridgeBackups);
+    expect(rows.length).toBe(1);
+    expect(rows[0]?.id).toBe(res.id);
+    expect(new Date(rows[0]?.createdAt ?? 0).toISOString()).toBe(res.createdAt);
+    expect(JSON.parse(rows[0]?.payload ?? "{}")).toEqual({
+      pairings: [
+        {
+          slot: 1,
+          label: "家里电脑",
+          baseUrl: "https://one.example",
+          token: "tok-plain-1",
+        },
+        { slot: 2, label: "公司画布", baseUrl: "", token: "" },
+      ],
+    });
+  });
+
+  test("两个槽位都未配对时拒绝建备份且不落记录", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    await updateBridgeConfig(db, 1, { label: "只有名字" });
+    await expect(Actions.bridgeCreateBackup.handler(ctx, {})).rejects.toThrow(
+      "两个配对都未配对，无可备份",
+    );
+    expect((await db.select().from(schema.bridgeBackups)).length).toBe(0);
+  });
+
+  test("列表按创建时间倒序，摘要不含令牌与地址", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    await updateBridgeConfig(db, 1, {
+      label: "第一版",
+      baseUrl: "https://one.example",
+      token: "tok-secret-1",
+    });
+    const first = await Actions.bridgeCreateBackup.handler(ctx, {});
+    await updateBridgeConfig(db, 1, { label: "第二版" });
+    await updateBridgeConfig(db, 2, {
+      label: "公司画布",
+      baseUrl: "https://two.example",
+      token: "tok-secret-2",
+    });
+    const second = await Actions.bridgeCreateBackup.handler(ctx, {});
+    const res = await Actions.bridgeListBackups.handler(ctx, {});
+    expect(res.backups.map((b) => b.id)).toEqual([second.id, first.id]);
+    expect(res.backups[0]?.pairings).toEqual([
+      { slot: 1, label: "第二版", configured: true },
+      { slot: 2, label: "公司画布", configured: true },
+    ]);
+    expect(res.backups[1]?.pairings).toEqual([
+      { slot: 1, label: "第一版", configured: true },
+      { slot: 2, label: "", configured: false },
+    ]);
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain("tok-secret-1");
+    expect(serialized).not.toContain("tok-secret-2");
+    expect(serialized).not.toContain("one.example");
+    expect(serialized).not.toContain("two.example");
+  });
+
+  test("恢复只动备份里已配对的槽位，未配对槽位跳过不动", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    const server = makeFakeBridgeServer({ token: "right-token" });
+    const url = `http://127.0.0.1:${server.port}`;
+    try {
+      await updateBridgeConfig(db, 1, {
+        label: "备份名",
+        baseUrl: url,
+        token: "right-token",
+      });
+      const backup = await Actions.bridgeCreateBackup.handler(ctx, {});
+      // 备份之后两槽位都被改掉
+      await updateBridgeConfig(db, 1, {
+        label: "改后名",
+        baseUrl: "https://changed.example",
+        token: "tok-changed",
+      });
+      await updateBridgeConfig(db, 2, {
+        label: "槽二现行",
+        baseUrl: "https://keep.example",
+        token: "tok-keep",
+      });
+      const res = await Actions.bridgeRestoreBackup.handler(ctx, {
+        backupId: backup.id,
+      });
+      expect(res.results[0]).toMatchObject({
+        slot: 1,
+        saved: true,
+        skipped: false,
+      });
+      expect(res.results[0]?.probe.status).toBe("ok");
+      expect(res.results[1]).toMatchObject({
+        slot: 2,
+        saved: false,
+        skipped: true,
+      });
+      const cfg1 = await getBridgeConfig(db, 1);
+      expect(cfg1.baseUrl).toBe(url);
+      expect(cfg1.token).toBe("right-token");
+      expect(cfg1.label).toBe("备份名");
+      // 备份里未配对的槽位 2 原样不动
+      const cfg2 = await getBridgeConfig(db, 2);
+      expect(cfg2.baseUrl).toBe("https://keep.example");
+      expect(cfg2.token).toBe("tok-keep");
+      expect(cfg2.label).toBe("槽二现行");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("恢复探活：401 拒存不动原配置，不可达保存带警告", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    const server = makeFakeBridgeServer({ token: "right-token" });
+    const url = `http://127.0.0.1:${server.port}`;
+    const dead = deadLocalUrl();
+    try {
+      // 槽位 1 备份里是错令牌，槽位 2 地址已死
+      await updateBridgeConfig(db, 1, {
+        label: "错令牌槽",
+        baseUrl: url,
+        token: "wrong-token",
+      });
+      await updateBridgeConfig(db, 2, {
+        label: "死地址槽",
+        baseUrl: dead,
+        token: "tok-dead",
+      });
+      const backup = await Actions.bridgeCreateBackup.handler(ctx, {});
+      await updateBridgeConfig(db, 1, {
+        label: "槽一现行",
+        baseUrl: "https://keep1.example",
+        token: "tok-keep1",
+      });
+      await updateBridgeConfig(db, 2, {
+        label: "槽二现行",
+        baseUrl: "https://keep2.example",
+        token: "tok-keep2",
+      });
+      const res = await Actions.bridgeRestoreBackup.handler(ctx, {
+        backupId: backup.id,
+      });
+      expect(res.results[0]).toMatchObject({
+        slot: 1,
+        saved: false,
+        skipped: false,
+      });
+      expect(res.results[0]?.probe.status).toBe("auth");
+      const cfg1 = await getBridgeConfig(db, 1);
+      expect(cfg1.baseUrl).toBe("https://keep1.example");
+      expect(cfg1.token).toBe("tok-keep1");
+      expect(cfg1.label).toBe("槽一现行");
+      expect(res.results[1]).toMatchObject({
+        slot: 2,
+        saved: true,
+        skipped: false,
+      });
+      expect(res.results[1]?.probe.status).toBe("unreachable");
+      expect(res.results[1]?.probe.message).toContain("连不上本地");
+      const cfg2 = await getBridgeConfig(db, 2);
+      expect(cfg2.baseUrl).toBe(dead);
+      expect(cfg2.token).toBe("tok-dead");
+      expect(cfg2.label).toBe("死地址槽");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("删除记录；不存在的备份恢复/删除都报错", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    await updateBridgeConfig(db, 1, {
+      baseUrl: "https://one.example",
+      token: "tok-1",
+    });
+    const backup = await Actions.bridgeCreateBackup.handler(ctx, {});
+    const deleted = await Actions.bridgeDeleteBackup.handler(ctx, {
+      backupId: backup.id,
+    });
+    expect(deleted.deleted).toBe(true);
+    expect((await Actions.bridgeListBackups.handler(ctx, {})).backups).toEqual(
+      [],
+    );
+    await expect(
+      Actions.bridgeDeleteBackup.handler(ctx, { backupId: backup.id }),
+    ).rejects.toThrow("备份记录不存在");
+    await expect(
+      Actions.bridgeRestoreBackup.handler(ctx, { backupId: "no-such-id" }),
+    ).rejects.toThrow("备份记录不存在");
+  });
+
+  test("超过 10 条自动删最旧，只保留最新 10 条", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    await updateBridgeConfig(db, 1, {
+      baseUrl: "https://one.example",
+      token: "tok-1",
+    });
+    const ids: string[] = [];
+    for (let i = 0; i < 11; i += 1) {
+      ids.push((await Actions.bridgeCreateBackup.handler(ctx, {})).id);
+    }
+    const res = await Actions.bridgeListBackups.handler(ctx, {});
+    expect(res.backups.length).toBe(10);
+    expect(res.backups.map((b) => b.id)).toEqual(ids.slice(1).reverse());
+    expect(res.backups.map((b) => b.id)).not.toContain(ids[0]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 可靠性加回 6 项（2026-12-14）：保存探活 / 401 退避 / 在途超时 /
+// 健康统计 / 错误历史 / 失败记录 30 天过期。错误历史写侧去重，
+// 同文连败不重写行——加回不能把整页闪烁带回来。
+// ---------------------------------------------------------------------------
+
+describe("保存探活：bridgeSetConfig 与恢复共用 probePairing", () => {
+  test("401 拒存且什么都不存（含名字）；探活成功保存；不可达保存带警告", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    const server = makeFakeBridgeServer({ token: "tok-good-123" });
+    try {
+      const url = `http://127.0.0.1:${server.port}`;
+      await expect(
+        Actions.bridgeSetConfig.handler(ctx, {
+          baseUrl: url,
+          token: "tok-wrong-999",
+          label: "不该存的名字",
+        }),
+      ).rejects.toThrow("桥令牌被本地拒绝");
+      const afterReject = await getBridgeConfig(db, 1);
+      expect(afterReject.baseUrl).toBe("");
+      expect(afterReject.token).toBe("");
+      expect(afterReject.label).toBe("");
+
+      const saved = await Actions.bridgeSetConfig.handler(ctx, {
+        baseUrl: url,
+        token: "tok-good-123",
+        label: "家里电脑",
+      });
+      expect(saved.probe.status).toBe("ok");
+      expect(saved.label).toBe("家里电脑");
+
+      const warned = await Actions.bridgeSetConfig.handler(ctx, {
+        baseUrl: deadLocalUrl(),
+        slot: 2,
+        token: "tok-two-456",
+      });
+      expect(warned.configured).toBe(true);
+      expect(warned.probe.status).toBe("unreachable");
+      expect(warned.probe.message).toContain("连不上本地");
+
+      const renamed = await Actions.bridgeSetConfig.handler(ctx, {
+        baseUrl: "",
+        label: "只改名",
+        slot: 2,
+      });
+      expect(renamed.probe.status).toBe("skipped");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("保存新令牌清退避；同令牌不可达保存不清", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    await updateBridgeConfig(db, 1, {
+      baseUrl: deadLocalUrl(),
+      token: "tok-old-111",
+      consecutiveAuthFailures: 3,
+      authPausedUntil: Date.now() + AUTH_PAUSE_MS,
+    });
+    // 同令牌换地址、探活不可达：退避保留。
+    await Actions.bridgeSetConfig.handler(ctx, {
+      baseUrl: deadLocalUrl(),
+    });
+    let config = await getBridgeConfig(db, 1);
+    expect(config.consecutiveAuthFailures).toBe(3);
+    expect(config.authPausedUntil).not.toBeNull();
+    // 新令牌（哪怕现在连不上）：退避清掉，马上能重试。
+    await Actions.bridgeSetConfig.handler(ctx, {
+      baseUrl: deadLocalUrl(),
+      token: "tok-new-222",
+    });
+    config = await getBridgeConfig(db, 1);
+    expect(config.consecutiveAuthFailures).toBe(0);
+    expect(config.authPausedUntil).toBeNull();
+  });
+});
+
+describe("401 退避：连败 3 轮暂停 15 分钟零请求", () => {
+  test("暂停后整轮跳过不发请求；到期重置计数；成功清退避", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    const requests: string[] = [];
+    const server = makeFakeBridgeServer({ token: "tok-good-123", requests });
+    try {
+      await updateBridgeConfig(db, 1, {
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        token: "tok-wrong-999",
+      });
+      for (let round = 1; round <= AUTH_FAILURE_LIMIT; round += 1) {
+        const res = await Actions.bridgeSync.handler(ctx, {});
+        expect(res.reason).toBe("auth_failed");
+      }
+      let config = await getBridgeConfig(db, 1);
+      expect(config.consecutiveAuthFailures).toBe(AUTH_FAILURE_LIMIT);
+      expect(authPaused(config, Date.now())).toBe(true);
+      expect(config.authPausedUntil).toBeGreaterThan(Date.now());
+      expect(config.authPausedUntil).toBeLessThanOrEqual(
+        Date.now() + AUTH_PAUSE_MS,
+      );
+      // 暂停中：全量与快同步都零请求。
+      const seen = requests.length;
+      const paused = await Actions.bridgeSync.handler(ctx, {});
+      expect(paused.status).toBe("skipped");
+      expect(paused.reason).toBe("auth_paused");
+      await Actions.bridgeFastSync.handler(ctx, {});
+      expect(requests.length).toBe(seen);
+      // 状态面如实报告暂停。
+      const status = await Actions.bridgeStatus.handler(ctx, {});
+      expect(status.pairings[0]?.authPaused).toBe(true);
+      expect(status.pairings[0]?.authPausedUntil).not.toBeNull();
+      expect(status.pairings[0]?.consecutiveAuthFailures).toBe(3);
+      expect(status.pairings[0]?.recentErrors[0]?.kind).toBe("auth");
+
+      // 暂停到期：计数重置，重新失败只记 1，不立刻再暂停。
+      await updateBridgeConfig(db, 1, {
+        authPausedUntil: Date.now() - 1_000,
+      });
+      const retry = await Actions.bridgeSync.handler(ctx, {});
+      expect(retry.reason).toBe("auth_failed");
+      expect(requests.length).toBeGreaterThan(seen);
+      config = await getBridgeConfig(db, 1);
+      expect(config.consecutiveAuthFailures).toBe(1);
+      expect(config.authPausedUntil).toBeNull();
+
+      // 令牌改对后一轮成功：退避清零。
+      await updateBridgeConfig(db, 1, { token: "tok-good-123" });
+      const ok = await Actions.bridgeSync.handler(ctx, {});
+      expect(ok.status).toBe("ok");
+      config = await getBridgeConfig(db, 1);
+      expect(config.consecutiveAuthFailures).toBe(0);
+      expect(config.authPausedUntil).toBeNull();
+      expect(config.lastError).toBeNull();
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("recordAuthFailure / clearAuthBackoff 单元语义", async () => {
+    const { db } = makeDb();
+    const t0 = 1_700_000_000_000;
+    expect(await recordAuthFailure(db, 1, t0)).toBeNull();
+    expect(await recordAuthFailure(db, 1, t0)).toBeNull();
+    expect(await recordAuthFailure(db, 1, t0)).toBe(t0 + AUTH_PAUSE_MS);
+    expect(await clearAuthBackoff(db, 1)).toBe(true);
+    expect(await clearAuthBackoff(db, 1)).toBe(false);
+    const config = await getBridgeConfig(db, 1);
+    expect(config.consecutiveAuthFailures).toBe(0);
+    expect(config.authPausedUntil).toBeNull();
+  });
+});
+
+describe("在途超时：在途超过 30 分钟自动结算", () => {
+  test("stale working 结算 failed 并回送 cleaned；fresh working 与 done 不动", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    const failPosts: string[] = [];
+    const server = makeFakeBridgeServer({ failPosts });
+    try {
+      await updateBridgeConfig(db, 1, {
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        token: "tok-123456",
+      });
+      await insertJob(db, "stale-working", "task-video", { parsed: {} });
+      await insertJob(db, "fresh-working", "task-video", { parsed: {} });
+      await insertJob(db, "old-done", "text", { prompt: "x" });
+      await transitionBridgeJob(db, "stale-working", ["queued"], "working");
+      await transitionBridgeJob(db, "fresh-working", ["queued"], "working");
+      await transitionBridgeJob(db, "old-done", ["queued"], "done", {
+        resultType: "text",
+        resultText: "正文",
+      });
+      const old = Date.now() - STALE_WORKING_MS - 60_000;
+      await db
+        .update(schema.bridgeJobs)
+        .set({ updatedAt: old })
+        .where(eq(schema.bridgeJobs.jobId, "stale-working"));
+      await db
+        .update(schema.bridgeJobs)
+        .set({ updatedAt: old })
+        .where(eq(schema.bridgeJobs.jobId, "old-done"));
+
+      const res = await Actions.bridgeFastSync.handler(ctx, {});
+      expect(res.status).toBe("ok");
+      const stale = await getBridgeJob(db, "stale-working");
+      expect(stale?.status).toBe("cleaned");
+      expect(stale?.error).toBe(STALE_WORKING_ERROR);
+      expect(failPosts).toEqual(["stale-working"]);
+      expect((await getBridgeJob(db, "fresh-working"))?.status).toBe(
+        "working",
+      );
+      // done 再旧也不超时：结果正常回送走到 cleaned、无错误。
+      const done = await getBridgeJob(db, "old-done");
+      expect(done?.status).toBe("cleaned");
+      expect(done?.error).toBeNull();
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("settleStaleWorking 只结算本槽位", async () => {
+    const { db } = makeDb();
+    await insertJob(db, "s1-stale", "task-image", {}, 1);
+    await insertJob(db, "s2-stale", "task-image", {}, 2);
+    await transitionBridgeJob(db, "s1-stale", ["queued"], "working");
+    await transitionBridgeJob(db, "s2-stale", ["queued"], "working");
+    await db
+      .update(schema.bridgeJobs)
+      .set({ updatedAt: Date.now() - STALE_WORKING_MS - 1_000 })
+      .where(eq(schema.bridgeJobs.status, "working"));
+    expect(await settleStaleWorking(db, 1)).toBe(1);
+    expect((await getBridgeJob(db, "s1-stale"))?.status).toBe("failed");
+    expect((await getBridgeJob(db, "s2-stale"))?.status).toBe("working");
+  });
+});
+
+describe("健康统计与错误历史", () => {
+  test("健康从台账聚合：上次成功、24 小时成功/失败按槽位分开", async () => {
+    const { db } = makeDb();
+    const { ctx } = makeFakeCtx(db);
+    const now = Date.now();
+    const mk = async (
+      jobId: string,
+      slot: PairingSlot,
+      status: "cleaned" | "failed" | "done",
+      error: string | null,
+      createdAgo: number,
+      updatedAgo: number,
+    ) => {
+      await insertJob(db, jobId, "text", { prompt: "x" }, slot);
+      await db
+        .update(schema.bridgeJobs)
+        .set({
+          status,
+          error,
+          createdAt: now - createdAgo,
+          updatedAt: now - updatedAgo,
+        })
+        .where(eq(schema.bridgeJobs.jobId, jobId));
+    };
+    await mk("ok-recent", 1, "cleaned", null, 60_000, 30_000);
+    await mk("ok-old", 1, "cleaned", null, 3 * 24 * 3600_000, 3 * 24 * 3600_000);
+    await mk("fail-recent", 1, "cleaned", "生成失败", 120_000, 60_000);
+    await mk("fail-pending", 1, "failed", "还没回送", 180_000, 90_000);
+    await mk("slot2-ok", 2, "done", null, 60_000, 10_000);
+
+    const health1 = await getPairingHealth(db, 1, now);
+    expect(health1.lastSuccessfulJobAt).toBe(now - 30_000);
+    expect(health1.success24h).toBe(1);
+    expect(health1.failed24h).toBe(2);
+    const health2 = await getPairingHealth(db, 2, now);
+    expect(health2.success24h).toBe(1);
+    expect(health2.failed24h).toBe(0);
+
+    const status = await Actions.bridgeStatus.handler(ctx, {});
+    expect(status.pairings[0]?.success24h).toBe(1);
+    expect(status.pairings[0]?.failed24h).toBe(2);
+    expect(status.pairings[0]?.lastSuccessfulJobAt).not.toBeNull();
+    expect(status.pairings[1]?.success24h).toBe(1);
+  });
+
+  test("错误历史只记状态变化：同文连败一条、恢复后重现再记、封顶 5 条", async () => {
+    const { db } = makeDb();
+    const t0 = 1_700_000_000_000;
+    await recordSlotError(db, 1, "unreachable", "隧道 530", t0);
+    for (let round = 1; round <= 20; round += 1) {
+      await recordSlotError(
+        db,
+        1,
+        "unreachable",
+        "隧道 530",
+        t0 + round * 5_000,
+      );
+    }
+    let config = await getBridgeConfig(db, 1);
+    expect(parseRecentErrors(config.recentErrors)).toEqual([
+      { kind: "unreachable", error: "隧道 530", at: t0 },
+    ]);
+    // 恢复清除当前错误，历史保留；同文重现是新一条。
+    await clearSlotError(db, 1);
+    await recordSlotError(db, 1, "unreachable", "隧道 530", t0 + 600_000);
+    config = await getBridgeConfig(db, 1);
+    expect(parseRecentErrors(config.recentErrors).length).toBe(2);
+    // 不同错误依次入列，封顶 5 条、最新在前。
+    for (let i = 1; i <= 6; i += 1) {
+      await recordSlotError(db, 1, "other", `错误${i}`, t0 + i * 1000);
+    }
+    const history = parseRecentErrors(
+      (await getBridgeConfig(db, 1)).recentErrors,
+    );
+    expect(history.length).toBe(5);
+    expect(history[0]?.error).toBe("错误6");
+    expect(history[4]?.error).toBe("错误2");
+    // 坏 JSON 当空历史。
+    expect(parseRecentErrors("不是JSON")).toEqual([]);
+    expect(parseRecentErrors(null)).toEqual([]);
+  });
+
+  test("存量错误状态（历史列之前）同文重复时回填一条历史，之后仍去重", async () => {
+    const { db } = makeDb();
+    const t0 = 1_700_000_000_000;
+    await updateBridgeConfig(db, 1, {
+      lastError: "本地桥 /bridge/pending 返回 530",
+      lastErrorAt: t0,
+    });
+    expect(
+      await recordSlotError(
+        db,
+        1,
+        "unreachable",
+        "本地桥 /bridge/pending 返回 530",
+        t0 + 5_000,
+      ),
+    ).toBe(true);
+    let config = await getBridgeConfig(db, 1);
+    expect(config.lastErrorAt).toBe(t0);
+    expect(parseRecentErrors(config.recentErrors)).toEqual([
+      {
+        kind: "unreachable",
+        error: "本地桥 /bridge/pending 返回 530",
+        at: t0,
+      },
+    ]);
+    const updatedAt = config.updatedAt;
+    expect(
+      await recordSlotError(
+        db,
+        1,
+        "unreachable",
+        "本地桥 /bridge/pending 返回 530",
+        t0 + 10_000,
+      ),
+    ).toBe(false);
+    config = await getBridgeConfig(db, 1);
+    expect(config.updatedAt).toBe(updatedAt);
+  });
+});
+
+describe("失败记录 30 天过期", () => {
+  test("全量轮删超期失败记录；快同步不删；成功与近期失败保留", async () => {
+    const { db } = makeDb();
+    const { ctx, calls } = makeFakeCtx(db);
+    const now = Date.now();
+    const mk = async (
+      jobId: string,
+      status: "cleaned" | "failed",
+      error: string | null,
+      updatedAgo: number,
+    ) => {
+      await insertJob(db, jobId, "text", { prompt: "x" });
+      await db
+        .update(schema.bridgeJobs)
+        .set({ status, error, updatedAt: now - updatedAgo })
+        .where(eq(schema.bridgeJobs.jobId, jobId));
+    };
+    const DAY = 24 * 3600_000;
+    await mk("expired-cleaned-fail", "cleaned", "旧失败", 31 * DAY);
+    await mk("expired-failed", "failed", "旧失败未回送", 40 * DAY);
+    await mk("recent-fail", "cleaned", "新失败", 2 * DAY);
+    await mk("old-success", "cleaned", null, 60 * DAY);
+
+    const fast = await Actions.bridgeFastSync.handler(ctx, {});
+    expect(fast.expired).toBe(0);
+    expect(await getBridgeJob(db, "expired-cleaned-fail")).not.toBeNull();
+
+    const full = await Actions.bridgeSync.handler(ctx, {});
+    expect(full.expired).toBe(2);
+    expect(await getBridgeJob(db, "expired-cleaned-fail")).toBeNull();
+    expect(await getBridgeJob(db, "expired-failed")).toBeNull();
+    expect(await getBridgeJob(db, "recent-fail")).not.toBeNull();
+    expect(await getBridgeJob(db, "old-success")).not.toBeNull();
+    // 作业目录连带清理（fake ctx 记录 deleteJobDir 调用）。
+    expect(
+      calls.priv.filter((c) => c.name === "deleteJobDir").length,
+    ).toBe(2);
   });
 });

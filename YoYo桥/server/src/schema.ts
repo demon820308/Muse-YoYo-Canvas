@@ -1,6 +1,6 @@
 // Drizzle schema for the YoYo Bridge space.
 //
-// Two tables only — the bridge is deliberately self-contained (no
+// Three tables only — the bridge is deliberately self-contained (no
 // canvas projects / nodes / graph): bridge_config holds one row per
 // pairing slot (ids 'bridge-1' / 'bridge-2'); bridge_jobs is the job
 // ledger, one row per local job, carrying its payload and its result
@@ -8,6 +8,16 @@
 // row is slimmed to its audit fields at cleanup. A job's pairing_id
 // names the slot that claimed it ('bridge-1' / 'bridge-2'); rows
 // written before slots existed have it null and count as slot 1.
+// bridge_config also carries the 401 backoff state
+// (consecutive_auth_failures / auth_paused_until, migration 0008)
+// and recent_errors: a JSON array of the slot's last 5 distinct
+// error states {kind, error, at}, written only on change (see
+// recordSlotError in bridge-store) so steady-state rounds never
+// rewrite the row. bridge_backups holds pairing-config snapshots taken inside this
+// space's database (newest 10 kept): payload is JSON
+// {pairings:[{slot,label,baseUrl,token}]} for both slots, token in
+// plaintext — the same exposure as the bridge_config rows themselves,
+// never sent anywhere outside this database.
 //
 // Timestamps are plain integer milliseconds (the bridge contract's
 // wire shape), not timestamp-mode columns.
@@ -22,6 +32,11 @@ export const bridgeConfig = sqliteTable("bridge_config", {
   lastOnlineAt: integer("last_online_at"),
   lastError: text("last_error"),
   lastErrorAt: integer("last_error_at"),
+  consecutiveAuthFailures: integer("consecutive_auth_failures")
+    .notNull()
+    .default(0),
+  authPausedUntil: integer("auth_paused_until"),
+  recentErrors: text("recent_errors").notNull().default("[]"),
   syncLeaseUntil: integer("sync_lease_until"),
   syncLeaseOwner: text("sync_lease_owner"),
   updatedAt: integer("updated_at").notNull(),
@@ -50,4 +65,10 @@ export const bridgeJobs = sqliteTable("bridge_jobs", {
   error: text("error"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
+});
+
+export const bridgeBackups = sqliteTable("bridge_backups", {
+  id: text("id").primaryKey(),
+  createdAt: integer("created_at").notNull(),
+  payload: text("payload").notNull(),
 });

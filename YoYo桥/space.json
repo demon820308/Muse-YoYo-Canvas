@@ -5,7 +5,7 @@
     "yoyo-bridge-fast"
   ],
   "name": "YoYo桥",
-  "platformVersion": 31,
+  "platformVersion": 33,
   "runtime": "typescript",
   "slug": "yoyo-bridge"
 }

@@ -15,14 +15,16 @@ import * as schema from "./schema";
 import {
 getBridgeJob,
 listBridgeJobsByStatus,
+recordSlotError,
 transitionBridgeJob,
-updateBridgeConfig,
 type BridgeJobRow,
 type Db,
 type PairingSlot,
 } from "./bridge-store";
 import {
+BridgeAuthError,
 BridgeUnreachableError,
+bridgeErrorKind,
 type BridgeResultReply,
 type BridgeTransport,
 } from "./bridge-transport";
@@ -36,10 +38,20 @@ export type SyncCounts = {
   delivered: number;
   cleaned: number;
   failed: number;
+  /** Failed records deleted by the 30-day retention sweep (full
+   * rounds only; see actions.ts). */
+  expired: number;
 };
 
 export function zeroCounts(): SyncCounts {
-  return { claimed: 0, dispatched: 0, delivered: 0, cleaned: 0, failed: 0 };
+  return {
+    claimed: 0,
+    dispatched: 0,
+    delivered: 0,
+    cleaned: 0,
+    failed: 0,
+    expired: 0,
+  };
 }
 
 /** Tears down a delivered job's working directory (best-effort) and
@@ -225,36 +237,85 @@ export async function reconcileOrphanedQueued(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Stale working watchdog
+// ---------------------------------------------------------------------------
+
+/** A working row untouched this long has lost its executor (spawned
+ * task died without calling complete/fail): settle it failed so it
+ * stops freezing in 执行中 forever. Done rows never time out —
+ * their result is already on the row, only delivery is pending. */
+export const STALE_WORKING_MS = 30 * 60_000;
+
+export const STALE_WORKING_ERROR =
+  "执行超时：在途超过 30 分钟未回调，已自动结算";
+
+/** Settles one slot's stale working rows to failed; the same
+ * round's follow-up then delivers the failure through the normal
+ * fail path. A late complete/fail callback after settlement is
+ * idempotent (settleComplete/settleFail ignore settled rows). */
+export async function settleStaleWorking(
+  db: Db,
+  slot: PairingSlot,
+  now: number = Date.now(),
+): Promise<number> {
+  const working = await listBridgeJobsByStatus(db, ["working"], undefined, slot);
+  let settled = 0;
+  for (const row of working) {
+    if (settled >= MAX_FOLLOW_UP_PER_ROUND) break;
+    if (now - row.updatedAt <= STALE_WORKING_MS) continue;
+    if (
+      await transitionBridgeJob(db, row.jobId, ["working"], "failed", {
+        error: STALE_WORKING_ERROR,
+      })
+    ) {
+      settled += 1;
+    }
+  }
+  return settled;
+}
+
 /** In-flight follow-up for ONE slot, shared by both sync modes:
  * only that slot's rows are followed up, through that slot's
- * transport, and errors land on that slot's config row. An
- * unreachable local side stops this slot's remaining deliveries
- * (rows keep their state for the next round) and flags the slot
- * aborted; the other slot's round is unaffected. Any other
- * per-row failure is recorded and the round moves on. */
+ * transport, and errors land on that slot's config row (via
+ * recordSlotError: the same error repeating every round keeps its
+ * first-seen time). An unreachable local side stops this slot's
+ * remaining deliveries (rows keep their state for the next round)
+ * and flags the slot aborted; the other slot's round is
+ * unaffected. Any other per-row failure is recorded and the round
+ * moves on. errorRecorded tells the caller this round saw a slot
+ * error, so a full round must not clear the error state at its
+ * end; authFailed tells it this round was rejected with 401
+ * (counted once per round toward the auth backoff). */
 export async function followUpInFlight(
   ctx: Ctx,
   db: Db,
   slot: PairingSlot,
   transport: BridgeTransport,
   counts: SyncCounts,
-): Promise<{ aborted: boolean }> {
+): Promise<{ aborted: boolean; errorRecorded: boolean; authFailed: boolean }> {
+  // Watchdog first: stale working rows settle to failed, then the
+  // listing below picks them up for fail delivery this same round.
+  await settleStaleWorking(db, slot);
   const rows = await listBridgeJobsByStatus(
     db,
     ["working", "done", "failed"],
     MAX_FOLLOW_UP_PER_ROUND,
     slot,
   );
+  let errorRecorded = false;
+  let authFailed = false;
   for (const row of rows) {
     try {
       await followUpRow(ctx, db, transport, row, counts);
     } catch (err) {
-      await updateBridgeConfig(db, slot, {
-        lastError: errMsg(err),
-        lastErrorAt: Date.now(),
-      });
-      if (err instanceof BridgeUnreachableError) return { aborted: true };
+      errorRecorded = true;
+      if (err instanceof BridgeAuthError) authFailed = true;
+      await recordSlotError(db, slot, bridgeErrorKind(err), errMsg(err));
+      if (err instanceof BridgeUnreachableError) {
+        return { aborted: true, errorRecorded, authFailed };
+      }
     }
   }
-  return { aborted: false };
+  return { aborted: false, errorRecorded, authFailed };
 }

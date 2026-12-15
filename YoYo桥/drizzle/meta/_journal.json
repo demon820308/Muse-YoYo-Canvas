@@ -29,6 +29,34 @@
       "when": 1795436610865,
       "tag": "0004_add_pairing_label",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797143030525,
+      "tag": "0005_add_auth_backoff_and_error_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797144351752,
+      "tag": "0006_add_bridge_backups",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797146765603,
+      "tag": "0007_drop_auth_backoff_and_error_history_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797182415925,
+      "tag": "0008_re_add_auth_backoff_and_error_history",
+      "breakpoints": true
     }
   ]
 }

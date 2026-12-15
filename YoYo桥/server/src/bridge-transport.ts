@@ -1,10 +1,12 @@
 // bridge-transport.ts — 桥的出站单点封装：与本地画布后端（经
 // Cloudflare 隧道）的全部 HTTP 往来只许从这里出。fetch 为主；下载
 // 按 Range 分段、上传按探针定版 ≤10MB/段分块协议，两向分段失败都
-// 可重试。错误分类只有三种出口：网络层失败/超时与本地未配对 →
+// 可重试。错误分类只有三种出口：网络层失败/超时、本地未配对与
+// 隧道/网关层 5xx（如 Cloudflare 530 隧道断开）→
 // BridgeUnreachableError；令牌被拒 (401) → BridgeAuthError；其余
-// 对端错误 → 普通 Error 带对端信息。（自 YoYo画布 Space 同名模块
-// 移植，契约不变。）
+// 对端错误 → 普通 Error 带对端信息。bridgeErrorKind 把这三类
+// 映射成存储层的错误历史分类，全桥只此一处判定。（自 YoYo画布
+// Space 同名模块移植，契约不变。）
 
 export class BridgeUnreachableError extends Error {
   constructor(message: string) {
@@ -34,6 +36,27 @@ export type BridgePendingJob = {
 };
 
 export type BridgeResultReply = { status: string; error: string | null };
+
+/** Non-ok HTTP status from the local side / tunnel. 5xx means the
+ * request never reached a healthy local bridge (tunnel down,
+ * gateway error) — unreachable, same as a network failure. Other
+ * statuses are the peer answering with an error: plain Error. */
+function statusError(what: string, status: number): Error {
+  const message = `本地桥 ${what} 返回 ${status}`;
+  return status >= 500
+    ? new BridgeUnreachableError(message)
+    : new Error(message);
+}
+
+/** The one error classification for slot error history:
+ * auth / unreachable / other. */
+export function bridgeErrorKind(
+  err: unknown,
+): "auth" | "unreachable" | "other" {
+  if (err instanceof BridgeAuthError) return "auth";
+  if (err instanceof BridgeUnreachableError) return "unreachable";
+  return "other";
+}
 
 type FetchImpl = (
   input: string,
@@ -97,7 +120,9 @@ export function createBridgeTransport(opts: {
           "本地画布尚未配置桥令牌（未配对），按不可达处理",
         );
       }
-      throw new Error(`本地桥返回 503：${text.slice(0, 200)}`);
+      throw new BridgeUnreachableError(
+        `本地桥返回 503：${text.slice(0, 200)}`,
+      );
     }
     return res;
   }
@@ -145,7 +170,7 @@ export function createBridgeTransport(opts: {
     async getPending(): Promise<BridgePendingJob[]> {
       const res = await rawRequest("/bridge/pending", { method: "GET" });
       if (!res.ok) {
-        throw new Error(`本地桥 /bridge/pending 返回 ${res.status}`);
+        throw statusError("/bridge/pending", res.status);
       }
       const body = await readJson(res);
       const jobs = Array.isArray(body.jobs) ? body.jobs : [];
@@ -197,7 +222,7 @@ export function createBridgeTransport(opts: {
           return body;
         }
         if (res.status !== 206) {
-          throw new Error(`本地桥文件下载返回 ${res.status}（${relPath}）`);
+          throw statusError(`文件下载（${relPath}）`, res.status);
         }
         const range = res.headers.get("content-range") ?? "";
         const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range.trim());
@@ -234,7 +259,7 @@ export function createBridgeTransport(opts: {
         body: JSON.stringify({ jobId }),
       });
       if (!res.ok) {
-        throw new Error(`本地桥 ack-claim 返回 ${res.status}`);
+        throw statusError("ack-claim", res.status);
       }
       return resultReply(await readJson(res));
     },
@@ -247,7 +272,7 @@ export function createBridgeTransport(opts: {
       });
       const body = await readJson(res);
       if (!res.ok && typeof body.status !== "string") {
-        throw new Error(`本地桥 result 返回 ${res.status}`);
+        throw statusError("result", res.status);
       }
       return resultReply(body);
     },
@@ -292,7 +317,7 @@ export function createBridgeTransport(opts: {
           });
           const body = await readJson(res);
           if (!res.ok && res.status !== 422 && typeof body.status !== "string") {
-            throw new Error(`本地桥 result 分段 ${index} 返回 ${res.status}`);
+            throw statusError(`result 分段 ${index}`, res.status);
           }
           return resultReply(body);
         });
@@ -309,7 +334,7 @@ export function createBridgeTransport(opts: {
         body: JSON.stringify({ jobId, error }),
       });
       if (!res.ok) {
-        throw new Error(`本地桥 fail 返回 ${res.status}`);
+        throw statusError("fail", res.status);
       }
       return resultReply(await readJson(res));
     },
